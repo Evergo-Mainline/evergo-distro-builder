@@ -104,7 +104,23 @@ if [ -d "$WORK/rootfs" ]; then
 fi
 
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
-command -v ccache >/dev/null && export CC="ccache aarch64-linux-gnu-gcc"
+# ccache has to be injected through PATH, not through CC.  kbuild's Makefile
+# does `CC = $(CROSS_COMPILE)gcc`, an assignment that overrides an exported CC,
+# so `export CC="ccache aarch64-linux-gnu-gcc"` put nothing in the cache at
+# all -- CI showed "Cache size (GiB): 0.0 / 5.0 (0.00%)" after a full 22
+# minute kernel build, which is why every run recompiled from scratch.
+# A wrapper named exactly "${CROSS_COMPILE}gcc" catches both the kbuild
+# invocation and the direct one used to build wmt-init.
+if command -v ccache >/dev/null 2>&1; then
+    mkdir -p "$WORK/cctools"
+    for t in gcc cc; do
+        printf '#!/bin/sh\nexec ccache %s%s "$@"\n' "$CROSS_COMPILE" "$t" \
+            > "$WORK/cctools/${CROSS_COMPILE}$t"
+        chmod +x "$WORK/cctools/${CROSS_COMPILE}$t"
+    done
+    export PATH="$WORK/cctools:$PATH"
+    echo "ccache: ${CROSS_COMPILE}{gcc,cc} wrapped via PATH"
+fi
 
 # Some steps (mounting the f2fs image, chroot) need root.  Locally the build usually
 # runs as root; in CI it is invoked under sudo.  If neither, re-exec through sudo so a

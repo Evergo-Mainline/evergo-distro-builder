@@ -146,8 +146,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: evergo-ccache-${{ hashFiles('build.sh', 'config/evergo.config') }}
+          # A unique key every run means the post-job save always fires; the
+          # old scheme hashed build.sh and evergo.config, so any edit produced
+          # a key that had never been saved ("Cache not found for input keys")
+          # and the kernel was recompiled from scratch every time.
+          # Restores prefer the newest cache built from the same config, then
+          # fall back to any evergo cache.
+          key: evergo-ccache-${{ hashFiles('config/evergo.config') }}-${{ github.run_id }}
           restore-keys: |
+            evergo-ccache-${{ hashFiles('config/evergo.config') }}-
             evergo-ccache-
 
       - name: prepare initramfs bootstrap rootfs (Alpine + e2fsprogs)
