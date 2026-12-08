@@ -34,8 +34,9 @@ Environment:
   DISTRO        arch | debian | ubuntu | fedora        (default: arch)
   EDITION       minimal | xfce | desktop              (default: minimal)
   RAM_GIB       6 | 8  (label only; one image boots all variants)
-  PANEL         k16a_36_02_0a_vdo,lcm (Tianma)
-                k16a_42_02_0b_vdo,lcm (CSOT)          (default: Tianma)
+  PANEL         auto = kernel identifies the panel from /chosen  (default)
+                k16a_36_02_0a_vdo,lcm (Tianma) or
+                k16a_42_02_0b_vdo,lcm (CSOT) to force one
   ROOTFS_MB     rootfs size in MiB                    (default: 6144, desktop 12288)
   KERNEL_ONLY   1 = kernel + boot.img only            (default: 0)
   BOOT_IMG      reuse an existing boot.img (skips kernel build)
@@ -58,10 +59,10 @@ KERNEL_BRANCH="${KERNEL_BRANCH:-master}"
 # Pinned commit: CPU 2.4 GHz + GPU 950/1000/1068 MHz + MT6360 Type-C/PD + keymap
 # fix + thermal trips + single cpu-map, i.e. the current validated master tip.
 # Pinning by SHA keeps builds reproducible.
-KERNEL_COMMIT="${KERNEL_COMMIT:-05265ef3e3230f4d92f125244a397ad651ec9e7e}"
+KERNEL_COMMIT="${KERNEL_COMMIT:-bdca761b4a8ba969eecdafc1f8264eae2f6c4a29}"
 KERNEL_SRC="${KERNEL_SRC:-}"             # reuse an existing checkout if set
 RAM_GIB="${RAM_GIB:-6}"                  # label only: one image serves 4/6/8 GiB now
-PANEL="${PANEL:-k16a_36_02_0a_vdo,lcm}"  # Tianma; CSOT is k16a_42_02_0b_vdo,lcm
+PANEL="${PANEL:-auto}"  # auto = let the kernel identify it (see evergo_lcm())
 EDITION="${EDITION:-minimal}"             # minimal | xfce | desktop (ubuntu only)
 # a desktop rootfs needs much more room than the minimal one
 if [ -z "${ROOTFS_MB:-}" ]; then
@@ -235,8 +236,12 @@ s = open(dts).read()
 # memblock down to it, so the same image boots on the 4/6/8 GiB units and the
 # RAM_GIB variable no longer changes the DTB.
 
-# panel variant
-s = re.sub(r'compatible = "k16a_[0-9a_]+[a-z]*_vdo,lcm";', f'compatible = "{panel}";', s, count=1)
+# panel variant: the panel driver reads the module LK actually probed for this
+# unit out of /chosen (evergo_lcm(), honoured while k16a_trust_lk_lcm is set) and
+# prefers it over the compatible string, so the DTS value is only a fallback.
+# PANEL=auto therefore leaves it alone; naming a module is only useful for A/B.
+if panel not in ("auto", ""):
+    s = re.sub(r'compatible = "k16a_[0-9a_]+[a-z]*_vdo,lcm";', f'compatible = "{panel}";', s, count=1)
 
 # USB: high-speed.  The author pinned full-speed after BABBLE during high-speed
 # enumeration with the configfs composite gadget; the legacy g_ether gadget used

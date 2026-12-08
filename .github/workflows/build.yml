@@ -43,8 +43,8 @@ on:
         default: 'both'
         required: true
       panel:
-        description: 'panel compatible (Tianma or CSOT)'
-        default: 'k16a_36_02_0a_vdo,lcm'
+        description: 'panel compatible, or "auto" to let the kernel identify it'
+        default: 'auto'
         required: true
       rootfs_mb:
         description: 'size of the rootfs image in MiB (desktop always uses 12288)'
@@ -52,7 +52,7 @@ on:
         required: true
 
 env:
-  PANEL: ${{ github.event.inputs.panel || 'k16a_36_02_0a_vdo,lcm' }}
+  PANEL: ${{ github.event.inputs.panel || 'auto' }}
   ROOTFS_MB: ${{ github.event.inputs.rootfs_mb || '6144' }}
   CCACHE_DIR: ${{ github.workspace }}/.ccache
 
