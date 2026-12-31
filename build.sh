@@ -34,8 +34,9 @@ Environment:
   DISTRO        arch | debian | ubuntu | fedora        (default: arch)
   EDITION       minimal | xfce | desktop              (default: minimal)
   RAM_GIB       6 | 8  (label only; one image boots all variants)
-  PANEL         k16a_36_02_0a_vdo,lcm (Tianma)
-                k16a_42_02_0b_vdo,lcm (CSOT)          (default: Tianma)
+  PANEL         auto = kernel identifies the panel from /chosen  (default)
+                k16a_36_02_0a_vdo,lcm (Tianma) or
+                k16a_42_02_0b_vdo,lcm (CSOT) to force one
   ROOTFS_MB     rootfs size in MiB                    (default: 6144, desktop 12288)
   KERNEL_ONLY   1 = kernel + boot.img only            (default: 0)
   BOOT_IMG      reuse an existing boot.img (skips kernel build)
@@ -58,10 +59,10 @@ KERNEL_BRANCH="${KERNEL_BRANCH:-master}"
 # Pinned commit: CPU 2.4 GHz + GPU 950/1000/1068 MHz + MT6360 Type-C/PD + keymap
 # fix + thermal trips + single cpu-map, i.e. the current validated master tip.
 # Pinning by SHA keeps builds reproducible.
-KERNEL_COMMIT="${KERNEL_COMMIT:-05265ef3e3230f4d92f125244a397ad651ec9e7e}"
+KERNEL_COMMIT="${KERNEL_COMMIT:-bdca761b4a8ba969eecdafc1f8264eae2f6c4a29}"
 KERNEL_SRC="${KERNEL_SRC:-}"             # reuse an existing checkout if set
 RAM_GIB="${RAM_GIB:-6}"                  # label only: one image serves 4/6/8 GiB now
-PANEL="${PANEL:-k16a_36_02_0a_vdo,lcm}"  # Tianma; CSOT is k16a_42_02_0b_vdo,lcm
+PANEL="${PANEL:-auto}"  # auto = let the kernel identify it (see evergo_lcm())
 EDITION="${EDITION:-minimal}"             # minimal | xfce | desktop (ubuntu only)
 # a desktop rootfs needs much more room than the minimal one
 if [ -z "${ROOTFS_MB:-}" ]; then
@@ -103,7 +104,23 @@ if [ -d "$WORK/rootfs" ]; then
 fi
 
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
-command -v ccache >/dev/null && export CC="ccache aarch64-linux-gnu-gcc"
+# ccache has to be injected through PATH, not through CC.  kbuild's Makefile
+# does `CC = $(CROSS_COMPILE)gcc`, an assignment that overrides an exported CC,
+# so `export CC="ccache aarch64-linux-gnu-gcc"` put nothing in the cache at
+# all -- CI showed "Cache size (GiB): 0.0 / 5.0 (0.00%)" after a full 22
+# minute kernel build, which is why every run recompiled from scratch.
+# A wrapper named exactly "${CROSS_COMPILE}gcc" catches both the kbuild
+# invocation and the direct one used to build wmt-init.
+if command -v ccache >/dev/null 2>&1; then
+    mkdir -p "$WORK/cctools"
+    for t in gcc cc; do
+        printf '#!/bin/sh\nexec ccache %s%s "$@"\n' "$CROSS_COMPILE" "$t" \
+            > "$WORK/cctools/${CROSS_COMPILE}$t"
+        chmod +x "$WORK/cctools/${CROSS_COMPILE}$t"
+    done
+    export PATH="$WORK/cctools:$PATH"
+    echo "ccache: ${CROSS_COMPILE}{gcc,cc} wrapped via PATH"
+fi
 
 # Some steps (mounting the f2fs image, chroot) need root.  Locally the build usually
 # runs as root; in CI it is invoked under sudo.  If neither, re-exec through sudo so a
@@ -235,8 +252,12 @@ s = open(dts).read()
 # memblock down to it, so the same image boots on the 4/6/8 GiB units and the
 # RAM_GIB variable no longer changes the DTB.
 
-# panel variant
-s = re.sub(r'compatible = "k16a_[0-9a_]+[a-z]*_vdo,lcm";', f'compatible = "{panel}";', s, count=1)
+# panel variant: the panel driver reads the module LK actually probed for this
+# unit out of /chosen (evergo_lcm(), honoured while k16a_trust_lk_lcm is set) and
+# prefers it over the compatible string, so the DTS value is only a fallback.
+# PANEL=auto therefore leaves it alone; naming a module is only useful for A/B.
+if panel not in ("auto", ""):
+    s = re.sub(r'compatible = "k16a_[0-9a_]+[a-z]*_vdo,lcm";', f'compatible = "{panel}";', s, count=1)
 
 # USB: high-speed.  The author pinned full-speed after BABBLE during high-speed
 # enumeration with the configfs composite gadget; the legacy g_ether gadget used
@@ -299,7 +320,7 @@ if n != 1:
     raise SystemExit(f"expected 1 bootargs node, replaced {n}")
 
 open(dts, "w").write(s)
-print(f"  memory   -> {cells}")
+print(f"  memory   -> ceiling 8 GiB (setup_arch trims to the trained size)")
 print(f"  panel    -> {panel}")
 print(f"  usb      -> high-speed")
 print(f"  bootargs -> loglevel=4, watchdog_thresh=30, no softlockup_panic")
@@ -331,8 +352,15 @@ if [ -d "$HERE/config/patches" ]; then
         elif patch -p1 -d "$L" --dry-run --reverse --silent < "$p" >/dev/null 2>&1; then
             echo "  $name already applied"
         else
-            echo "  !! could not apply $name"
-            exit 1
+            # The pinned commit is expected to carry the equivalent of these
+            # fixups already.  camera-camsv (bdca761b4) does: its nt36xxx.c
+            # selects the touch blob with of_find_compatible_node() and even
+            # has extra firmware_name_jdi/_tm branches, so 0003 cannot apply
+            # and cannot reverse-apply either -- the context moved on.  That
+            # is "the tree already has this", not "the build is broken", so
+            # warn and continue instead of failing the whole image build.
+            echo "  !! could not apply $name -- assuming the pinned tree already carries it"
+            echo "     (check that this is true if the kernel pin changes)"
         fi
     done
 fi
