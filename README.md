@@ -7,7 +7,7 @@
 [![设备](https://img.shields.io/badge/设备-evergo%20%2F%20everpal-FF6900?style=for-the-badge&logo=xiaomi&logoColor=white)](https://github.com/Evergo-Mainline/evergo-distro-builder)
 [![SoC](https://img.shields.io/badge/SoC-MT6833%20天玑810-00A3E0?style=for-the-badge)](https://github.com/Evergo-Mainline/evergo-distro-builder)
 [![内核](https://img.shields.io/badge/内核-7.3.0--rc4-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/Evergo-Mainline/linux_evergo)
-[![发行版](https://img.shields.io/badge/发行版-Arch%20%7C%20Debian%20%7C%20Ubuntu%20%7C%20Fedora-1793D1?style=for-the-badge)](https://github.com/Evergo-Mainline/evergo-distro-builder/releases)
+[![发行版](https://img.shields.io/badge/发行版-Arch%20%7C%20Debian%20%7C%20Ubuntu%20%7C%20Fedora%20%7C%20Kali%20NetHunter-1793D1?style=for-the-badge)](https://github.com/Evergo-Mainline/evergo-distro-builder/releases)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-2ea44f?style=for-the-badge&logo=gnu&logoColor=white)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/Evergo-Mainline/evergo-distro-builder/build.yml?style=for-the-badge&label=CI)](https://github.com/Evergo-Mainline/evergo-distro-builder/actions)
 
@@ -39,10 +39,10 @@
 
 | | |
 |:---|:---|
-| 📱 **完整 Linux** | Arch / Debian / Ubuntu / Fedora 四发行版，`systemd` + 包管理器 + SSH，开箱即用 |
+| 📱 **完整 Linux** | Arch / Debian / Ubuntu / Fedora / Kali NetHunter 五发行版，`systemd` + 包管理器 + SSH，开箱即用 |
 | 🤖 **Android + Linux 双系统** | UEFI 菜单切换 `Evergo Linux` / `Android (Slot A)` / `UniXNU`；独立 `ubuntu` + `esp` 分区 |
 | 💾 **自动扩容** | rootfs 首次开机扩展到所在分区（双系统验证机 `ubuntu` 分区 64 GiB） |
-| 🖥️ **四种形态** | `minimal` 命令行、`xfce` 轻量桌面、`phosh` 手机触控桌面、`desktop` 完整 Ubuntu 桌面（GNOME + Snap + 相机用户态） |
+| 🖥️ **多种形态** | `minimal` 命令行、`xfce` 轻量桌面、`phosh` 手机触控桌面、`desktop` 完整 Ubuntu 桌面；Kali 提供 `minimal`/`nano`/`nethunter`（XFCE + NetHunter full） |
 | 📶 **Wi-Fi / USB 网络** | MediaTek WMT/gen4m Wi-Fi（固件随 rootfs 提供），CDC-NCM USB 网卡（`169.254.42.1`） |
 | 🎮 **2.4 GHz + 1068 MHz** | 大核短时 2.4 GHz、GPU 最高 1068 MHz，性能全开（详见[性能数据](#-性能数据)） |
 | 🔋 **电源完整** | MT6360 充电 + MT6359 电量计 + Type-C/PD 节点，`upower`/`power-profiles-daemon` 可用 |
@@ -109,21 +109,29 @@ ssh root@169.254.42.1        # 密码 evergo
 | 🟥 **Debian** | 13 (trixie) | 6 GiB | `apt` |
 | 🟧 **Ubuntu** | 26.04 LTS | 6 GiB | `apt` |
 | 🟪 **Fedora** | 44 | 6 GiB | `dnf` |
+| 🐉 **Kali NetHunter** | 2026.4 | 6 GiB（`nano` 8 / `nethunter` 16 GiB） | `apt` |
 
 ### 桌面形态（`edition`）
 
 | edition | 内容 | 适合 |
 |:---|:---|:---|
 | `minimal` | SSH + NetworkManager + `nmtui` + `evergo-*` 工具（6 GiB） | 服务器 / 最稳最省内存 |
-| `xfce` | XFCE + LightDM + 中文（8 GiB） | 想要图形界面但不吃内存 |
-| `phosh` | Phosh 手机触控桌面 + GDM 自动登录（10 GiB） | 当触屏设备用 |
-| `desktop` | **完整 `ubuntu-desktop`**：GNOME 全套应用、中文、IBus 拼音、Snap、相机用户态（12 GiB） | 当主力桌面用 |
+| `xfce` | XFCE + LightDM + 中文（8 GiB，Ubuntu） | 想要图形界面但不吃内存 |
+| `phosh` | Phosh 手机触控桌面 + GDM 自动登录（10 GiB，Ubuntu） | 当触屏设备用 |
+| `desktop` | **完整 `ubuntu-desktop`**：GNOME 全套应用、中文、IBus 拼音、Snap、相机用户态（12 GiB，Ubuntu） | 当主力桌面用 |
+| `nano` | Kali NetHunter `nano` 官方 rootfs（8 GiB，仅 Kali） | Kali 轻量 CLI |
+| `nethunter` | Kali NetHunter `full`：XFCE + NetHunter 全套工具（16 GiB，仅 Kali） | Kali NetHunter 桌面 |
 
 > 🧑‍🚀 `desktop` 镜像**不预建账号**：首次开机由 GDM 拉起 **GNOME Initial Setup**，
 > 语言、账号、密码全部由用户自己设置，真正做到开箱即用。
 >
 > 📦 桌面 rootfs 约 12 GiB，稀疏镜像通常超过 2 GiB，因此**只进 Actions artifacts，不进 Release**；
+> Kali NetHunter `nethunter` full rootfs 更大（16 GiB 初始镜像），同样可能只留在 Actions artifacts。
 > Release 里提供 `esp.img`/`esp.img.gz`、`Image`、`evergo.dtb`、UEFI 镜像和较小的 rootfs 镜像。
+>
+> ⚠️ Kali NetHunter 是本机**原生启动**的 Kali rootfs（不是 Android 下的 NetHunter APP/chroot）。
+> 当前内核内置 MT6631 gen4m Wi-Fi 不支持 monitor/injection；NetHunter HID gadget、USB
+> host/外置 Wi-Fi 需要额外内核/硬件支持，详见 [BUILDING.md](docs/BUILDING.md#kali-nethunter-说明)。
 
 ### 面板与触摸
 
@@ -220,6 +228,11 @@ KERNEL_ONLY=1 INITRAMFS_ROOTFS=$PWD/rootfs-alpine ./build.sh
 
 # 只构建 rootfs（不编译内核；CI 的 rootfs job 使用此模式）
 ROOTFS_ONLY=1 DISTRO=ubuntu EDITION=desktop ./build.sh
+
+# Kali NetHunter 原生 rootfs（官方 NetHunter ARM64 tarball）
+ROOTFS_ONLY=1 DISTRO=kali EDITION=minimal ./build.sh
+ROOTFS_ONLY=1 DISTRO=kali EDITION=nano ./build.sh
+ROOTFS_ONLY=1 DISTRO=kali EDITION=nethunter ./build.sh   # full: XFCE + NetHunter 全套
 ```
 
 产物在 `out/`：
@@ -242,10 +255,11 @@ out/SHA256SUMS
 
 | 变量 | 默认 | 作用 |
 |:---|:---|:---|
-| `DISTRO` | `arch` | `arch` / `debian` / `ubuntu` / `fedora` |
-| `EDITION` | `minimal` | `minimal` / `xfce` / `desktop` / `phosh`（图形界面目前仅 Ubuntu） |
+| `DISTRO` | `arch` | `arch` / `debian` / `ubuntu` / `fedora` / `kali` |
+| `EDITION` | `minimal` | `minimal` / `xfce` / `desktop` / `phosh` / `nano` / `nethunter`（图形仅 Ubuntu；`nano`/`nethunter` 仅 Kali） |
 | `PANEL` | `auto` | `auto` 由 UEFI/kernel 识别；可指定 `k16a_36_02_0a_vdo,lcm`（Tianma）或 `k16a_42_02_0b_vdo,lcm`（CSOT）作回退 |
-| `ROOTFS_MB` | 见下 | minimal 6144 / xfce 8192 / phosh 10240 / desktop 12288 MiB |
+| `ROOTFS_MB` | 见下 | minimal 6144 / xfce、nano 8192 / phosh 10240 / desktop 12288 / nethunter 16384 MiB |
+| `NETHUNTER_VERSION` | `2026.4` | Kali 官方 NetHunter rootfs 版本（`KALI_ROOTFS_TARBALL` 可复用本地 tarball） |
 | `KERNEL_ONLY` | `0` | `1` = 只构建 `Image` + `evergo.dtb` |
 | `ROOTFS_ONLY` | `0` | `1` = 只构建 rootfs 镜像 |
 | `UEFI_ONLY` | `0` | `1` = 只构建 `boot-uefi.img` + `SILICIUM_UEFI.fd`（无需 root） |
@@ -272,7 +286,7 @@ GitHub Actions 全自动：
 1. `plan` —— 静态校验脚本（含 UEFI 打包模板和 `config/esp/unixnu.toml`）并计算 distro/edition 矩阵（无内存变体）；
 2. `kernel` —— `KERNEL_ONLY=1` 只编译一次内核，产出 `Image` + `evergo.dtb`；
 3. `esp` —— 下载 `evergo-kernel` artifact，用 `ESP_ONLY=1` 打包 1 GiB FAT32 `esp.img`/`esp.img.gz`，并校验 FAT32/文件内容；
-4. `rootfs` —— 各发行版/edition 并行 `ROOTFS_ONLY=1` 构建 rootfs（Ubuntu desktop 自动构建相机用户态）；
+4. `rootfs` —— 各发行版/edition 并行 `ROOTFS_ONLY=1` 构建 rootfs（Ubuntu desktop 自动构建相机用户态；Kali 使用官方 NetHunter rootfs，minimal/nano/nethunter 可变体）；
 5. `uefi` —— 拉取固定 commit 的 `evergo-uefi-port` 与 `deps.lock` 依赖树，用 Android NDK r30 编译 2 MiB FD + BootShim，产出 `boot-uefi.img` + `SILICIUM_UEFI.fd`；
 6. `release` —— 汇总全部产物（含 ESP 镜像与 UEFI）、过滤 >2 GiB 文件、生成 `SHA256SUMS`，统一发布 `build-<YYYYMMDD>`（UTC 日期）Release。
 

@@ -351,8 +351,8 @@ adb shell 'resize2fs /dev/block/sdc60'
 
 - **不要**把 rootfs 镜像刷到 `userdata` 分区（`fastboot flash userdata` 是旧单系统做法）；
   这里必须写到 `ubuntu` 分区（当前是 `/dev/sdc60`）。
-- rootfs 镜像大小必须 ≤ 64 GiB；builder 的 minimal 默认 6 GiB、xfce 8 GiB、phosh 10 GiB、
-  desktop 12 GiB，均能放下，`resize2fs` 会扩到约 64 GiB 分区边界。
+- rootfs 镜像大小必须 ≤ 64 GiB；builder 的 minimal 默认 6 GiB、xfce/nano 8 GiB、phosh 10 GiB、
+  desktop 12 GiB、Kali `nethunter` 16 GiB，均能放下，`resize2fs` 会扩到约 64 GiB 分区边界。
 - 如果 TWRP 没有 `gzip`/`resize2fs`/`e2fsck`，可以在宿主机解压后用方案 B 流式写入，或写完镜像后
   在临时 Linux 救援环境执行 `e2fsck -fy` + `resize2fs`；不要在挂载状态下操作。
 - 当前 builder 生成的 rootfs 已包含正确的 `/etc/fstab`（`LABEL=evergo`），不需要手工编辑。

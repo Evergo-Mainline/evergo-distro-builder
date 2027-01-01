@@ -1,11 +1,14 @@
 name: 🏗️ build evergo images
 
 # Builds and publishes the UEFI firmware, ESP filesystem image, kernel artifacts and
-# per-distribution rootfs:
+# per-distribution rootfs (Arch, Debian, Ubuntu, Fedora, Kali NetHunter):
 #   boot-uefi.img / SILICIUM_UEFI.fd           evergo-uefi-port firmware for boot_b / hot-jump
 #   esp.img / esp.img.gz                       1 GiB FAT32 ESP image (Image + evergo.dtb + UniXNU)
 #   Image / evergo.dtb                         kernel + external DTB for ESP /linux/
 #   rootfs-<distro>[-<edition>].simg/.img.gz   ext4 rootfs (LABEL=evergo)
+#
+# Kali NetHunter rootfs uses the official kali-nethunter-rootfs-*-arm64.tar.xz
+# variants (edition minimal/nano/nethunter); minimal is included when distro=all.
 #
 # The uefi job clones the pinned Evergo-Mainline/evergo-uefi-port commit, fetches its
 # deps.lock tree, builds the 2 MiB FD + BootShim with the Android NDK r30, and packages
@@ -33,13 +36,13 @@ on:
       distro:
         description: 'distribution'
         type: choice
-        options: [arch, debian, ubuntu, fedora, all]
+        options: [arch, debian, ubuntu, fedora, kali, all]
         default: 'all'
         required: true
       edition:
-        description: 'image edition (graphical editions are Ubuntu-only)'
+        description: 'edition (desktop/xfce/phosh Ubuntu-only; nano/nethunter Kali-only)'
         type: choice
-        options: [minimal, desktop, xfce, phosh, both, all]
+        options: [minimal, desktop, xfce, phosh, nano, nethunter, both, all]
         default: 'both'
         required: true
       panel:
@@ -91,13 +94,15 @@ jobs:
         run: |
           distro="${{ github.event.inputs.distro || 'all' }}"
           edition="${{ github.event.inputs.edition || 'both' }}"
-          [ "$distro" = "all" ] && distros="arch debian ubuntu fedora" || distros="$distro"
+          [ "$distro" = "all" ] && distros="arch debian ubuntu fedora kali" || distros="$distro"
           case "$edition" in
             minimal) editions="minimal" ;;
             desktop) editions="desktop" ;;
             xfce) editions="xfce" ;;
             phosh) editions="phosh" ;;
-            all) editions="minimal desktop xfce phosh" ;;
+            nano) editions="nano" ;;
+            nethunter) editions="nethunter" ;;
+            all) editions="minimal desktop xfce phosh nano nethunter" ;;
             both|*) editions="minimal desktop" ;;
           esac
           rootfs=""
@@ -107,13 +112,18 @@ jobs:
           }
           for e in $editions; do
             for d in $distros; do
-              # Graphical editions are Ubuntu-only for now.
-              [ "$e" != "minimal" ] && [ "$d" != "ubuntu" ] && continue
+              case "$e" in
+                minimal) ;;
+                # Kali NetHunter minimal/nano/full(nethunter) variants.
+                nano|nethunter) [ "$d" = "kali" ] || continue ;;
+                # Graphical editions are Ubuntu-only for now.
+                *) [ "$d" = "ubuntu" ] || continue ;;
+              esac
               add "$d" "$e"
             done
           done
           [ -n "$rootfs" ] || {
-            echo "::error::no distro/edition combination selected (graphical editions are Ubuntu-only)"
+            echo "::error::no distro/edition combination selected (desktop/xfce/phosh are Ubuntu-only; nano/nethunter are Kali-only)"
             exit 1
           }
           echo "rootfs={\"include\":[$rootfs]}" >> "$GITHUB_OUTPUT"

@@ -60,10 +60,10 @@ Fork 仓库 → **Actions** → 「build evergo images」→ **Run workflow**。
 
 | 参数 | 可选值 | 说明 |
 |:---|:---|:---|
-| `distro` | `arch` / `debian` / `ubuntu` / `fedora` / `all` | 构建哪些发行版 |
-| `edition` | `minimal` / `desktop` / `xfce` / `phosh` / `both` / `all` | 图形界面目前仅 Ubuntu；`both`=minimal+desktop |
+| `distro` | `arch` / `debian` / `ubuntu` / `fedora` / `kali` / `all` | 构建哪些发行版 |
+| `edition` | `minimal` / `desktop` / `xfce` / `phosh` / `nano` / `nethunter` / `both` / `all` | 图形界面仅 Ubuntu；`nano`/`nethunter` 仅 Kali；`both`=minimal+desktop |
 | `panel` | `auto` 或 `k16a_36_02_0a_vdo,lcm`（Tianma）/ `k16a_42_02_0b_vdo,lcm`（CSOT） | 仅作为 DTS 回退值；UEFI 会自动识别实际面板 |
-| `rootfs_mb` | 默认 `6144` | `minimal` 的 rootfs 初始大小；其他 edition 使用 build.sh 默认值（xfce 8192 / phosh 10240 / desktop 12288） |
+| `rootfs_mb` | 默认 `6144` | `minimal` 的 rootfs 初始大小；其他 edition 使用 build.sh 默认值（xfce/nano 8192 / phosh 10240 / desktop 12288 / nethunter 16384） |
 
 ### 流水线结构
 
@@ -90,7 +90,8 @@ release（单 job，下载全部 evergo-* artifacts）
   `e2fsck`/`resize2fs`。
 - `rootfs` job 用 `ROOTFS_ONLY=1` 独立构建，不依赖 `kernel` job，也不再按 RAM 变体重复构建。
   Ubuntu desktop job 由 `CAMERA_USERLAND=auto` 自动触发相机用户态（libcamera 0.8 + PipeWire SPA +
-  Snapshot helper）构建。
+  Snapshot helper）构建。Kali NetHunter job 使用官方 ARM64 NetHunter rootfs，默认 `minimal`，
+  `nano`/`nethunter` 通过 edition 显式选择；`nethunter` 为 XFCE + NetHunter full（16 GiB 初始镜像）。
 - `esp` job 下载 `evergo-kernel` artifact 的 `Image`/`evergo.dtb`，以 `ESP_ONLY=1` 运行
   `scripts/make-esp-image.py` 生成 1 GiB FAT32（4096 字节逻辑扇区、LABEL=ESP）的 `esp.img`，
   并用 `--check` 校验内部文件内容；上传 `evergo-esp` artifact（含 `esp.img` 与 `esp.img.gz`）。
@@ -182,6 +183,11 @@ sudo KERNEL_ONLY=1 INITRAMFS_ROOTFS=$PWD/rootfs-alpine ./build.sh
 
 # 只构建 rootfs（CI rootfs job 的方式）
 sudo ROOTFS_ONLY=1 DISTRO=ubuntu EDITION=desktop ./build.sh
+
+# Kali NetHunter 原生 rootfs（官方 kali-nethunter-rootfs-*-arm64.tar.xz）
+sudo ROOTFS_ONLY=1 DISTRO=kali EDITION=minimal ./build.sh
+sudo ROOTFS_ONLY=1 DISTRO=kali EDITION=nano ./build.sh
+sudo ROOTFS_ONLY=1 DISTRO=kali EDITION=nethunter ./build.sh
 ```
 
 ### 产物
@@ -228,14 +234,17 @@ DEBIAN_ROOTFS_TARBALL=/path/debian-trixie-arm64.tar.xz ./build.sh
 | Debian | debootstrap 生成的 rootfs（`main`，minbase） | 清华 Debian 镜像 |
 | Ubuntu | `ubuntu-base-26.04-base-arm64.tar.gz` | cdimage.ubuntu.com / 清华 |
 | Fedora | `Fedora-WSL-Base-44-*.aarch64.wsl`（plain tar） | 清华 / USTC |
+| Kali NetHunter | `kali-nethunter-rootfs-{minimal,nano,full}-arm64.tar.xz` | kali.download（版本固定 + SHA256SUMS） |
 
 **为什么 Debian 用 debootstrap**：Debian 官方没有 root filesystem tarball；cloud.debian.org 的
 `debian-<suite>-generic*.tar.xz` 是磁盘镜像而非文件树。脚本用 `debootstrap --foreign` +
 qemu-user 二阶段（`--no-check-gpg`，包本身仍由 apt 校验）。也可用
 `DEBIAN_ROOTFS_TARBALL=...` 复用本地 tarball。
 
-**为什么其他发行版不 bootstrap**：Arch/Ubuntu/Fedora 都有官方 rootfs tarball，解压即可，
-不受宿主 apt 配置/代理/密钥轮换影响。
+**为什么其他发行版不 bootstrap**：Arch/Ubuntu/Fedora/Kali NetHunter 都有官方 rootfs tarball，
+解压即可，不受宿主 apt 配置/代理/密钥轮换影响。Kali 使用 NetHunter 官方通用 ARM64 rootfs
+（不是 Raspberry Pi 设备镜像，也不是 debootstrap）；默认固定 `NETHUNTER_VERSION=2026.4` 并校验
+官方 `SHA256SUMS`。
 
 ### 脚本分工
 
@@ -244,14 +253,34 @@ scripts/distro-arch.sh      Arch 专属（tarball + pacman -Syu）
 scripts/distro-debian.sh    Debian 专属（debootstrap + qemu 二阶段 + 调 common）
 scripts/distro-ubuntu.sh    Ubuntu 专属（下载 + 解压 + 调 common）
 scripts/distro-fedora.sh    Fedora 专属（下载 + 解压 + 调 common）
-scripts/distro-common.sh    debian/ubuntu/fedora 的公共配置
+scripts/distro-kali.sh      Kali NetHunter 专属（官方 NetHunter tarball + 归一化 + 调 common）
+scripts/distro-common.sh    debian/ubuntu/fedora/kali 的公共配置
 scripts/camera-userland.sh  Ubuntu desktop 相机用户态（libcamera/PipeWire/Snapshot）构建
 scripts/collect-libs.py     收集 initramfs 中动态工具所需的库
 ```
 
 `distro-common.sh` 负责换源（清华 + `Acquire::ForceIPv4`）、全量升级、安装基础包、
 设置 root 密码/主机名、mask 首启阻塞服务、校验 `sshd`/`e2fsck`/`resize2fs`/systemd/密码哈希等。
-Debian/Ubuntu 会预装并启用 `snapd` 且确保不被 mask（`build.sh` 也会检查）。
+Debian/Ubuntu 会预装并启用 `snapd` 且确保不被 mask（`build.sh` 也会检查）。Kali 使用官方
+NetHunter rootfs，跳过 rolling `dist-upgrade` 与 snapd，只补装 evergo 所需的基础网络/系统包；
+`nethunter` 变体额外启用 LightDM XFCE 自动登录（`kali` 用户）。
+
+### Kali NetHunter 说明
+
+- 这是**原生启动**到独立 `ubuntu` 分区的 Kali NetHunter rootfs，不是 Android 下的 NetHunter
+  APP/chroot。Android NetHunter 的 APP、`/data/local/nhsystem` 及 Android 内核补丁不适用。
+- 变体：
+  - `EDITION=minimal` → 官方 `kali-nethunter-rootfs-minimal-arm64.tar.xz`（CLI NetHunter core）
+  - `EDITION=nano` → 官方 `nano` rootfs（8 GiB 初始 rootfs）
+  - `EDITION=nethunter` → 官方 `full` rootfs（XFCE + NetHunter 全套，16 GiB 初始 rootfs）
+- 官方 tarball 顶层为 `kali-arm64/`，`distro-kali.sh` 会展开并清理 Android/chroot 空目录；
+  `/captures` 保留给 NetHunter 工具使用。
+- 功能边界：内置 MT6631 gen4m Wi-Fi 驱动仅支持 STA/ADHOC/AP/P2P，**不支持 monitor/injection**；
+  USB HID gadget（`CONFIG_USB_CONFIGFS_F_HID`）尚未启用，Type-C connector 当前为 sink-only
+  `data-role=device`，外置 USB Wi-Fi/host 模式尚未验证；如需这些 NetHunter 功能需要另行做内核与
+  硬件验证。
+- `nethunter` full 压缩包 1.6 GiB，解压/镜像体积大；若 `.simg`/`.img.gz` 超过 Release 2 GiB
+  上限，会像 desktop rootfs 一样只保留在 Actions artifacts。
 
 ### 定制层 `rootfs-overlay.tar.gz`
 
@@ -297,10 +326,13 @@ Debian/Ubuntu 会预装并启用 `snapd` 且确保不被 mask（`build.sh` 也�
 
 | 变量 | 默认 | 说明 |
 |:---|:---|:---|
-| `DISTRO` | `arch` | `arch` / `debian` / `ubuntu` / `fedora` |
-| `EDITION` | `minimal` | `minimal` / `xfce` / `desktop` / `phosh`（图形界面目前 Ubuntu 专用） |
+| `DISTRO` | `arch` | `arch` / `debian` / `ubuntu` / `fedora` / `kali` |
+| `EDITION` | `minimal` | `minimal` / `xfce` / `desktop` / `phosh` / `nano` / `nethunter`（图形界面目前 Ubuntu 专用；`nano`/`nethunter` 仅 Kali） |
 | `PANEL` | `auto` | `auto` 保留 DTS 默认；也可指定 `k16a_36_02_0a_vdo,lcm` 或 `k16a_42_02_0b_vdo,lcm` 强制回退 compatible |
-| `ROOTFS_MB` | 按 edition | minimal 6144 / xfce 8192 / phosh 10240 / desktop 12288 |
+| `ROOTFS_MB` | 按 edition | minimal 6144 / xfce、nano 8192 / phosh 10240 / desktop 12288 / nethunter 16384 |
+| `NETHUNTER_VERSION` | `2026.4` | Kali 官方 NetHunter rootfs 版本（`KALI_VERSION` 可作为别名） |
+| `KALI_ROOTFS_TARBALL` | *(空)* | 复用本地 `kali-nethunter-rootfs-*.tar.xz` |
+| `KALI_ROOTFS_MIRROR` | *(空)* | 覆盖 Kali NetHunter rootfs 下载目录基地址 |
 | `KERNEL_ONLY` | `0` | `1` = 只构建 `Image` + `evergo.dtb`，跳过发行版 rootfs |
 | `ROOTFS_ONLY` | `0` | `1` = 只构建 rootfs，跳过内核/initramfs |
 | `UEFI_ONLY` | `0` | `1` = 只构建 `boot-uefi.img` + `SILICIUM_UEFI.fd`（无需 root） |
@@ -370,11 +402,12 @@ Debian/Ubuntu 会预装并启用 `snapd` 且确保不被 mask（`build.sh` 也�
 | Arch | `pacman -Syu` | `scripts/distro-arch.sh` |
 | Debian / Ubuntu | `apt-get update` → `upgrade` → `full-upgrade` → `autoremove` | `scripts/distro-common.sh` |
 | Fedora | `dnf -y --refresh upgrade` | `scripts/distro-common.sh` |
+| Kali NetHunter | `apt-get update` + `install`（不执行 rolling `dist-upgrade`） | `scripts/distro-kali.sh` / `scripts/distro-common.sh` |
 
 `build.sh` 套 overlay 后：
 
 1. 重写 `/etc/fstab`（`LABEL=evergo`，noatime）；
-2. 校验 snapd 未 mask、socket 已启用；
+2. Debian/Ubuntu 校验 snapd 未 mask、socket 已启用（Kali 不预装 snapd）；
 3. 复制 `config/camera/` 静态配置；
 4. 按 `CAMERA_USERLAND` 调用 `scripts/camera-userland.sh`；
 5. 把 `config/firmware/*` 全部安装到 `/lib/firmware/`，编译静态 `tools/wmt-init.c` 到
@@ -382,7 +415,7 @@ Debian/Ubuntu 会预装并启用 `snapd` 且确保不被 mask（`build.sh` 也�
 6. 处理发行版差异（删除 Arch pacman 残留、sudo/wheel 组、启用服务、hostname 等）；
 7. mask 首启阻塞服务（**不含 snapd**）；
 8. 处理 `xfce`/`phosh`/`desktop` 的显示管理器与账号/自动登录（desktop 不建用户，交给
-   gnome-initial-setup）；
+   gnome-initial-setup）；Kali `nethunter` 的 LightDM/XFCE 自动登录在 `distro-common.sh` 中配置；
 9. 生成 `out/rootfs.img` / `.img.gz` / `.simg`。
 
 ### 3. 镜像
@@ -649,6 +682,9 @@ initramfs 优先选择 `/dev/sdc60` 等独立分区，找不到时才回退旧�
 - `edition=desktop`：完整 `ubuntu-desktop`（保留 recommends）+ 中文语言包、Noto CJK 字体、
   `ibus-libpinyin`；不预建用户、不自动登录，`build.sh` 幂等添加 `gnome.initial-setup=1`，
   首次开机由 GDM 拉起 GNOME Initial Setup；默认 12288 MiB，自动构建相机用户态。
+- Kali `edition=minimal`/`nano`：无图形界面，SSH root 登录；`edition=nethunter`：官方 full
+  rootfs + LightDM/XFCE 自动登录 `kali` 用户（`kali` 密码在镜像中设为 `evergo`）；图形/桌面
+  逻辑不走 Ubuntu 专用分支。
 - **所有发行版**都带中文字体和 `zh_CN.UTF-8` locale。
 - **Snap**：内核 squashfs XZ/ZSTD/LZ4/LZO 全开，Ubuntu/Debian 预装 snapd 并确保不 mask。
   桌面版只用 apt pin 排除 snap 版 `firefox`/`thunderbird`（snapd 仍在镜像中可用）。

@@ -5,7 +5,7 @@
 # 用法（由 distro-*.sh 调用）：
 #   rootfs_common_config <rootfs-dir> <distro-kind>
 #
-#   distro-kind: debian | ubuntu | fedora
+#   distro-kind: debian | ubuntu | fedora | kali
 #
 # 做的事：
 #   * 设 root 密码 evergo、主机名 evergo
@@ -70,11 +70,16 @@ done
 printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\n' > "$R/etc/resolv.conf"
 
 case "$KIND" in
-debian|ubuntu)
+debian|ubuntu|kali)
     if [ "$KIND" = "debian" ]; then
         SUITE=trixie
         MIRROR="$TUNA_DEB/debian"
         SEC="$TUNA_DEB/debian-security"
+        EXTRA="main contrib non-free non-free-firmware"
+    elif [ "$KIND" = "kali" ]; then
+        SUITE=kali-rolling
+        MIRROR="$TUNA_DEB/kali"
+        SEC=""
         EXTRA="main contrib non-free non-free-firmware"
     else
         SUITE=resolute
@@ -85,12 +90,28 @@ debian|ubuntu)
 
     mkdir -p "$R/etc/apt/sources.list.d"
     rm -f "$R"/etc/apt/sources.list.d/*.sources "$R"/etc/apt/sources.list.d/*.list 2>/dev/null || true
-    cat > "$R/etc/apt/sources.list" <<EOF
+    if [ "$KIND" = "kali" ]; then
+        # Kali rolling is signed by the kali-archive-keyring shipped in the
+        # official rootfs.  Keep the DEB822 Signed-By reference when switching
+        # the URI to the Tsinghua mirror.
+        [ -s "$R/usr/share/keyrings/kali-archive-keyring.gpg" ] || {
+            echo "    !! kali-archive-keyring missing from rootfs"; exit 1; }
+        cat > "$R/etc/apt/sources.list.d/kali.sources" <<EOF
+Types: deb
+URIs: $MIRROR
+Suites: $SUITE
+Components: $EXTRA
+Signed-By: /usr/share/keyrings/kali-archive-keyring.gpg
+EOF
+        : > "$R/etc/apt/sources.list"
+    else
+        cat > "$R/etc/apt/sources.list" <<EOF
 # $KIND $SUITE - Tsinghua mirror (mainland China)
 deb $MIRROR $SUITE $EXTRA
 deb $MIRROR $SUITE-updates $EXTRA
 deb $SEC $SUITE-security $EXTRA
 EOF
+    fi
     mkdir -p "$R/etc/apt/apt.conf.d"
     echo 'Acquire::ForceIPv4 "true";' > "$R/etc/apt/apt.conf.d/99force-ipv4"
     echo 'Acquire::Check-Valid-Until "false";' > "$R/etc/apt/apt.conf.d/99no-check-valid"
@@ -103,62 +124,100 @@ Acquire::https::Verify-Peer "false";
 Acquire::https::Verify-Host "false";
 AC
 
-    log "apt update + upgrade + install"
-    chroot "$R" /usr/bin/qemu-aarch64-static /bin/sh -c '
-        set -e
-        export DEBIAN_FRONTEND=noninteractive
-        APT="apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
-        apt-get update
-        $APT upgrade
-        $APT full-upgrade
-        # WiFi station mode (evergo-wifi) needs wpa_supplicant/iw/dhcpcd;
-        # dhcpcd-base is the daemon package name on the Debian family.
-        # systemd-timesyncd is the network clock source: ubuntu-base ships no NTP
-        # client at all and the Debian minimbase has none either, so without this
-        # package the phone boots with whatever the (unreliable) RTC said.  The
-        # overlay then enables it and points it at good servers.
-        $APT install --no-install-recommends \
-            openssh-server e2fsprogs sudo curl wget ca-certificates \
-            iproute2 iputils-ping net-tools less procps kmod tzdata \
-            systemd-timesyncd \
-            nano vim-tiny htop rsync unzip file man-db \
-            wpasupplicant iw dhcpcd-base wireless-regdb \
-            network-manager bluez bluez-obexd rfkill iio-sensor-proxy \
-            fonts-noto-cjk fonts-noto-color-emoji locales alsa-utils alsa-ucm-conf
-        $APT autoremove --purge
-        apt-get clean
-        rm -rf /var/lib/apt/lists/*
-        echo "zh_CN.UTF-8 UTF-8" >> /etc/locale.gen
-        locale-gen >/dev/null 2>&1 || true
-        printf 'LANG=zh_CN.UTF-8\nLC_ALL=zh_CN.UTF-8\n' > /etc/default/locale
-        echo root:evergo | chpasswd
-        echo LANG=zh_CN.UTF-8 > /etc/locale.conf
-        echo evergo > /etc/hostname
-        systemctl enable ssh 2>/dev/null || systemctl enable sshd 2>/dev/null || true
-        systemctl enable systemd-networkd 2>/dev/null || true
-        systemctl enable systemd-timesyncd 2>/dev/null || true
-    '
+    if [ "$KIND" = "kali" ]; then
+        # The official NetHunter rootfs is already a current Kali snapshot.
+        # Avoid a rolling full-upgrade (large, non-reproducible) and only add
+        # the base networking/tooling the evergo overlay expects.
+        log "apt update + install base packages (Kali NetHunter)"
+        chroot "$R" /usr/bin/qemu-aarch64-static /bin/sh -c '
+            set -e
+            export DEBIAN_FRONTEND=noninteractive
+            APT="apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+            apt-get update
+            $APT install --no-install-recommends \
+                openssh-server e2fsprogs sudo curl wget ca-certificates \
+                iproute2 iputils-ping net-tools less procps kmod tzdata \
+                systemd-timesyncd \
+                nano vim-tiny htop rsync unzip file man-db \
+                wpasupplicant iw dhcpcd-base wireless-regdb \
+                network-manager bluez bluez-obexd rfkill iio-sensor-proxy \
+                fonts-noto-cjk fonts-noto-color-emoji locales alsa-utils alsa-ucm-conf
+            apt-get clean
+            rm -rf /var/lib/apt/lists/*
+            echo "zh_CN.UTF-8 UTF-8" >> /etc/locale.gen
+            locale-gen >/dev/null 2>&1 || true
+            printf 'LANG=zh_CN.UTF-8\nLC_ALL=zh_CN.UTF-8\n' > /etc/default/locale
+            echo root:evergo | chpasswd
+            if grep -q "^kali:" /etc/passwd; then
+                echo kali:evergo | chpasswd
+                getent group sudo >/dev/null 2>&1 && usermod -aG sudo kali || true
+            fi
+            echo LANG=zh_CN.UTF-8 > /etc/locale.conf
+            echo evergo > /etc/hostname
+            systemctl enable ssh 2>/dev/null || systemctl enable sshd 2>/dev/null || true
+            systemctl enable systemd-networkd 2>/dev/null || true
+            systemctl enable systemd-timesyncd 2>/dev/null || true
+        '
+    else
+        log "apt update + upgrade + install"
+        chroot "$R" /usr/bin/qemu-aarch64-static /bin/sh -c '
+            set -e
+            export DEBIAN_FRONTEND=noninteractive
+            APT="apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+            apt-get update
+            $APT upgrade
+            $APT full-upgrade
+            # WiFi station mode (evergo-wifi) needs wpa_supplicant/iw/dhcpcd;
+            # dhcpcd-base is the daemon package name on the Debian family.
+            # systemd-timesyncd is the network clock source: ubuntu-base ships no NTP
+            # client at all and the Debian minimbase has none either, so without this
+            # package the phone boots with whatever the (unreliable) RTC said.  The
+            # overlay then enables it and points it at good servers.
+            $APT install --no-install-recommends \
+                openssh-server e2fsprogs sudo curl wget ca-certificates \
+                iproute2 iputils-ping net-tools less procps kmod tzdata \
+                systemd-timesyncd \
+                nano vim-tiny htop rsync unzip file man-db \
+                wpasupplicant iw dhcpcd-base wireless-regdb \
+                network-manager bluez bluez-obexd rfkill iio-sensor-proxy \
+                fonts-noto-cjk fonts-noto-color-emoji locales alsa-utils alsa-ucm-conf
+            $APT autoremove --purge
+            apt-get clean
+            rm -rf /var/lib/apt/lists/*
+            echo "zh_CN.UTF-8 UTF-8" >> /etc/locale.gen
+            locale-gen >/dev/null 2>&1 || true
+            printf 'LANG=zh_CN.UTF-8\nLC_ALL=zh_CN.UTF-8\n' > /etc/default/locale
+            echo root:evergo | chpasswd
+            echo LANG=zh_CN.UTF-8 > /etc/locale.conf
+            echo evergo > /etc/hostname
+            systemctl enable ssh 2>/dev/null || systemctl enable sshd 2>/dev/null || true
+            systemctl enable systemd-networkd 2>/dev/null || true
+            systemctl enable systemd-timesyncd 2>/dev/null || true
+        '
+    fi
 
-    # Snap: the images must ship snapd already installed and enabled, so
-    # "snap install snap-store" works on first boot without apt-get first.
-    log "preinstall snapd"
-    chroot "$R" /usr/bin/qemu-aarch64-static /bin/sh -c "
-        set -e
-        export DEBIAN_FRONTEND=noninteractive
-        APT=\"apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold\"
-        apt-get update
-        \$APT install --no-install-recommends snapd
-        # ubuntu-base ships snapd masked (container-friendly).  The phone image
-        # must boot with a usable snapd, so unmask and enable it explicitly.
-        systemctl unmask snapd.service snapd.socket 2>/dev/null || true
-        rm -f /etc/systemd/system/snapd.service /etc/systemd/system/snapd.socket
-        systemctl enable snapd.socket snapd.service 2>/dev/null || true
-        mkdir -p /etc/systemd/system/sockets.target.wants /etc/systemd/system/multi-user.target.wants
-        ln -sf /usr/lib/systemd/system/snapd.socket /etc/systemd/system/sockets.target.wants/snapd.socket
-        ln -sf /usr/lib/systemd/system/snapd.service /etc/systemd/system/multi-user.target.wants/snapd.service
-        apt-get clean
-        rm -rf /var/lib/apt/lists/*
-    "
+    # Snap: the Debian/Ubuntu images must ship snapd already installed and enabled.
+    # Kali NetHunter does not use snapd.
+    if [ "$KIND" != "kali" ]; then
+        log "preinstall snapd"
+        chroot "$R" /usr/bin/qemu-aarch64-static /bin/sh -c "
+            set -e
+            export DEBIAN_FRONTEND=noninteractive
+            APT=\"apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold\"
+            apt-get update
+            \$APT install --no-install-recommends snapd
+            # ubuntu-base ships snapd masked (container-friendly).  The phone image
+            # must boot with a usable snapd, so unmask and enable it explicitly.
+            systemctl unmask snapd.service snapd.socket 2>/dev/null || true
+            rm -f /etc/systemd/system/snapd.service /etc/systemd/system/snapd.socket
+            systemctl enable snapd.socket snapd.service 2>/dev/null || true
+            mkdir -p /etc/systemd/system/sockets.target.wants /etc/systemd/system/multi-user.target.wants
+            ln -sf /usr/lib/systemd/system/snapd.socket /etc/systemd/system/sockets.target.wants/snapd.socket
+            ln -sf /usr/lib/systemd/system/snapd.service /etc/systemd/system/multi-user.target.wants/snapd.service
+            apt-get clean
+            rm -rf /var/lib/apt/lists/*
+        "
+    fi
 
     DESKTOP_APT_FLAGS="--no-install-recommends"
     case "${EVERGO_EDITION:-minimal}" in
@@ -260,6 +319,32 @@ EOF
     exit 1
     ;;
 esac
+
+# Kali NetHunter full ships XFCE via LightDM.  Enable the display manager and
+# autologin for the existing kali user; minimal/nano stay headless.
+if [ "$KIND" = "kali" ] && [ "${EVERGO_EDITION:-minimal}" = "nethunter" ]; then
+    if [ -e "$R/usr/lib/systemd/system/lightdm.service" ] && \
+       grep -q '^kali:' "$R/etc/passwd"; then
+        mkdir -p "$R/etc/systemd/system" "$R/etc/lightdm/lightdm.conf.d"
+        ln -sf /usr/lib/systemd/system/lightdm.service \
+            "$R/etc/systemd/system/display-manager.service"
+        cat > "$R/etc/lightdm/lightdm.conf.d/99-evergo.conf" <<'LDM'
+[Seat:*]
+autologin-user=kali
+autologin-user-timeout=0
+user-session=xfce
+LDM
+        for tgt in /usr/lib/systemd/system/graphical.target \
+                   /lib/systemd/system/graphical.target; do
+            if [ -e "$R$tgt" ]; then
+                rm -f "$R/etc/systemd/system/default.target"
+                ln -sf "$tgt" "$R/etc/systemd/system/default.target"
+                break
+            fi
+        done
+        log "enabled LightDM autologin (kali -> xfce)"
+    fi
+fi
 
 rm -f "$R/usr/bin/qemu-aarch64-static"
 

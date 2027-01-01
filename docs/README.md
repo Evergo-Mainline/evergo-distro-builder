@@ -22,7 +22,7 @@
 | 文档 | 一句话说明 | 适合谁 |
 |:---|:---|:---|
 | [TUTORIAL.md](TUTORIAL.md) | 下载 → UEFI/双系统部署 → 首次开机 → SSH/Wi-Fi 全流程 | 第一次刷机的人 |
-| [BUILDING.md](BUILDING.md) | 本地/CI 构建（含 `evergo-uefi-port` / `boot-uefi.img` 与 `esp.img` 打包）、发行版矩阵、内核配置、产物说明 | 想自己出包的人 |
+| [BUILDING.md](BUILDING.md) | 本地/CI 构建（含 `evergo-uefi-port` / `boot-uefi.img` 与 `esp.img` 打包）、发行版矩阵（含 Kali NetHunter）、内核配置、产物说明 | 想自己出包的人 |
 | [MODULES.md](MODULES.md) | 每个硬件功能对应的内核模块、固件、补丁 | 想改内核的人 |
 | [HARDWARE.md](HARDWARE.md) | CPU/GPU/充电/传感器/Snap/PD 的实测支持状态 | 想确认功能是否可用 |
 | [KERNEL.md](KERNEL.md) | 每个内核提交做了什么、实测数据如何 | 跟进内核进展 |

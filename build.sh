@@ -49,14 +49,16 @@ evergo image builder
 Usage: ./build.sh [--help]
 
 Environment:
-  DISTRO        arch | debian | ubuntu | fedora        (default: arch)
-  EDITION       minimal | xfce | desktop | phosh      (default: minimal)
-                graphical editions are currently Ubuntu-only
+  DISTRO        arch | debian | ubuntu | fedora | kali  (default: arch)
+  EDITION       minimal | xfce | desktop | phosh | nano | nethunter
+                (default: minimal); nano/nethunter are Kali NetHunter-only,
+                graphical desktop/xfce/phosh editions are Ubuntu-only
   PANEL         auto = kernel identifies the panel from /chosen  (default)
                 k16a_36_02_0a_vdo,lcm (Tianma) or
                 k16a_42_02_0b_vdo,lcm (CSOT) to force a fallback compatible
   ROOTFS_MB     rootfs image size in MiB
-                (default: minimal 6144, xfce 8192, phosh 10240, desktop 12288)
+                (default: minimal 6144, xfce/nano 8192, phosh 10240,
+                 desktop 12288, nethunter 16384)
   KERNEL_ONLY   1 = build Image + evergo.dtb only (skip distribution rootfs)
   ROOTFS_ONLY   1 = build rootfs images only (skip kernel + initramfs)
   UEFI_ONLY     1 = build boot-uefi.img + SILICIUM_UEFI.fd only
@@ -124,7 +126,7 @@ ESP_CONFIG="${ESP_CONFIG:-}"            # default: config/esp/unixnu.toml
 ESP_SIZE_MIB="${ESP_SIZE_MIB:-1024}"
 PANEL="${PANEL:-auto}"                    # auto = let the kernel/UEFI identify it
 EDITION="${EDITION:-minimal}"             # minimal | xfce | desktop | phosh
-DISTRO="${DISTRO:-arch}"                  # arch | debian | ubuntu | fedora
+DISTRO="${DISTRO:-arch}"                  # arch | debian | ubuntu | fedora | kali
 KERNEL_ONLY="${KERNEL_ONLY:-0}"
 ROOTFS_ONLY="${ROOTFS_ONLY:-0}"
 UEFI_ONLY="${UEFI_ONLY:-0}"
@@ -133,13 +135,21 @@ INITRAMFS_ROOTFS="${INITRAMFS_ROOTFS:-}"
 ARCH_TARBALL="${ARCH_TARBALL:-}"          # reuse a downloaded Arch ARM rootfs tarball
 CAMERA_USERLAND="${CAMERA_USERLAND:-auto}"  # auto | on | off (camera userspace build)
 case "${DISTRO}" in
-    arch|debian|ubuntu|fedora) ;;
-    *) echo "!! DISTRO must be arch|debian|ubuntu|fedora (got: $DISTRO)" >&2; exit 1 ;;
+    arch|debian|ubuntu|fedora|kali) ;;
+    *) echo "!! DISTRO must be arch|debian|ubuntu|fedora|kali (got: $DISTRO)" >&2; exit 1 ;;
 esac
 case "$EDITION" in
-    minimal|xfce|desktop|phosh) ;;
-    *) echo "!! EDITION must be minimal|xfce|desktop|phosh (got: $EDITION)" >&2; exit 1 ;;
+    minimal|xfce|desktop|phosh|nano|nethunter) ;;
+    *) echo "!! EDITION must be minimal|xfce|desktop|phosh|nano|nethunter (got: $EDITION)" >&2; exit 1 ;;
 esac
+if { [ "$EDITION" = nano ] || [ "$EDITION" = nethunter ]; } && [ "$DISTRO" != kali ]; then
+    echo "!! EDITION=$EDITION is only supported with DISTRO=kali" >&2
+    exit 1
+fi
+if [ "$DISTRO" = kali ] && { [ "$EDITION" = xfce ] || [ "$EDITION" = desktop ] || [ "$EDITION" = phosh ]; }; then
+    echo "!! DISTRO=kali supports EDITION=minimal|nano|nethunter (got: $EDITION)" >&2
+    exit 1
+fi
 case "$CAMERA_USERLAND" in
     auto|on|off) ;;
     *) echo "!! CAMERA_USERLAND must be auto|on|off (got: $CAMERA_USERLAND)" >&2; exit 1 ;;
@@ -163,10 +173,12 @@ fi
 # graphical editions need more room than the minimal image
 if [ -z "${ROOTFS_MB:-}" ]; then
     case "$EDITION" in
-        desktop) ROOTFS_MB=12288 ;;
-        phosh)   ROOTFS_MB=10240 ;;
-        xfce)    ROOTFS_MB=8192 ;;
-        *)       ROOTFS_MB=6144 ;;
+        desktop)    ROOTFS_MB=12288 ;;
+        phosh)      ROOTFS_MB=10240 ;;
+        xfce)       ROOTFS_MB=8192 ;;
+        nano)       ROOTFS_MB=8192 ;;
+        nethunter)  ROOTFS_MB=16384 ;;
+        *)          ROOTFS_MB=6144 ;;
     esac
 fi
 # CI builds the kernel once (job "kernel"): KERNEL_ONLY=1 skips the distribution
@@ -518,7 +530,7 @@ rm -rf "$R"; mkdir -p "$R"
 export WORK
 export MIRROR_HOST ARCH_TARBALL
 if [ ! -x "$HERE/scripts/distro-$DISTRO.sh" ]; then
-    echo "  !! no scripts/distro-$DISTRO.sh (pick arch, debian, ubuntu or fedora)"
+    echo "  !! no scripts/distro-$DISTRO.sh (pick arch, debian, ubuntu, fedora or kali)"
     exit 1
 fi
 EVERGO_EDITION="$EDITION" bash "$HERE/scripts/distro-$DISTRO.sh" "$R" || {
@@ -619,8 +631,8 @@ case "$DISTRO" in
 arch)
     # Arch tarball ships root with a locked password; handled in distro-arch.sh
     ;;
-debian|ubuntu)
-    # the Debian family has no /etc/pacman.conf; drop the Arch leftovers from the overlay
+debian|ubuntu|kali)
+    # the Debian family (including Kali) has no /etc/pacman.conf; drop the Arch leftovers from the overlay
     rm -f "$R/etc/pacman.conf" "$R/etc/pacman.d/mirrorlist" 2>/dev/null || true
     rmdir "$R/etc/pacman.d" 2>/dev/null || true
     # sudo group is "sudo" there
@@ -708,7 +720,7 @@ fi
 
 # xfce/phosh need a normal user and autologin; the desktop edition must NOT
 # create a user (GNOME Initial Setup does that on first boot).
-if [ "$EDITION" != minimal ]; then
+if [ "$DISTRO" != kali ] && [ "$EDITION" != minimal ]; then
     say "rootfs: $EDITION user/autologin handling"
     python3 - "$R" "$EDITION" <<'PYDESK'
 import os, subprocess, sys, shutil

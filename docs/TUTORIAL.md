@@ -53,17 +53,18 @@ rootfs-<发行版>[-<edition>].simg       ← Android sparse 镜像（写入 ubu
 SHA256SUMS                             ← 发布文件校验和
 ```
 
-> 📏 GitHub Release 单文件上限 2 GiB：超过限制的 rootfs（常见于 `desktop`）只上传到
-> Actions artifacts，请到对应 workflow run 下载。
+> 📏 GitHub Release 单文件上限 2 GiB：超过限制的 rootfs（常见于 `desktop`、Kali
+> `nethunter` full）只上传到 Actions artifacts，请到对应 workflow run 下载。
 
 ### 选哪个
 
 | 项目 | 选择 |
 |:---|:---|
-| 发行版 | `arch` / `debian` / `ubuntu` / `fedora` |
-| 图形界面 | 仅 Ubuntu 提供 `xfce` / `phosh` / `desktop`；其他发行版用 `minimal` |
+| 发行版 | `arch` / `debian` / `ubuntu` / `fedora` / `kali` |
+| 图形界面 | 仅 Ubuntu 提供 `xfce` / `phosh` / `desktop`；Kali 提供 `nano` / `nethunter`（full XFCE）；其他发行版用 `minimal` |
 | RAM 大小 | 无需选择：同一份 `Image` + `evergo.dtb` 适配 4 / 6 / 8 GiB |
 | 面板 | 无需选择：UEFI 自动识别 Tianma / CSOT 并加载对应触摸固件 |
+| Kali NetHunter | 原生启动 rootfs；内置 Wi-Fi 不支持 monitor/injection，HID/外置 Wi-Fi 需额外内核/硬件支持（见 [BUILDING.md](BUILDING.md#kali-nethunter-说明)） |
 
 ### 校验（建议）
 

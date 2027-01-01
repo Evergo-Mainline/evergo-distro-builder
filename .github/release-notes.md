@@ -20,9 +20,9 @@ Redmi Note 11T 5G（`evergo` / `everpal`，MT6833 / 天玑 810）的 **mainline 
 | `rootfs-<发行版>[-<edition>].img.gz` | 同一 rootfs 的 gzip 原始镜像 |
 | `SHA256SUMS` | 本 Release 所有文件的 SHA-256 校验和 |
 
-**发行版**：Arch Linux ARM · Debian 13 (trixie) · Ubuntu 26.04 LTS · Fedora 44
+**发行版**：Arch Linux ARM · Debian 13 (trixie) · Ubuntu 26.04 LTS · Fedora 44 · Kali NetHunter 2026.4
 
-**edition**（图形界面仅 Ubuntu）：
+**edition**（图形界面仅 Ubuntu；`nano`/`nethunter` 仅 Kali）：
 
 | edition | 内容 |
 |:---|:---|
@@ -30,12 +30,18 @@ Redmi Note 11T 5G（`evergo` / `everpal`，MT6833 / 天玑 810）的 **mainline 
 | `xfce` | XFCE + LightDM 自动登录（默认 rootfs 8 GiB） |
 | `desktop` | 完整 `ubuntu-desktop` + 中文 + GNOME Initial Setup + 相机用户态（默认 rootfs 12 GiB） |
 | `phosh` | 手机触控桌面 Phosh（默认 rootfs 10 GiB） |
+| `nano` | Kali NetHunter `nano` 官方 rootfs（默认 rootfs 8 GiB，仅 Kali） |
+| `nethunter` | Kali NetHunter `full`：XFCE + NetHunter 全套（默认 rootfs 16 GiB，仅 Kali） |
 
 > 🧠 **不再区分 6/8 GiB 内存变体**：UEFI 会把 LK 提供的实际内存/预留区/面板信息合并进
 > 外部 DTB，同一份 `Image` + `evergo.dtb` 适配 4 / 6 / 8 GiB 与两种面板（Tianma / CSOT）。
 >
 > 📏 **Release 单文件上限 2 GiB**：超过 2 GiB 的 rootfs 镜像只上传到 Actions workflow
 > artifacts（保留 14 天）并在 Release 中跳过；`esp.img`/`esp.img.gz`、`Image`、`evergo.dtb` 与较小的 rootfs 始终发布。
+>
+> ⚠️ Kali NetHunter 为**原生启动**到 `ubuntu` 分区的 Kali rootfs（不是 Android NetHunter
+> APP/chroot）。内置 MT6631 Wi-Fi 不支持 monitor/injection；HID gadget/USB host 外置 Wi-Fi
+> 需要额外内核与硬件验证，详见 BUILDING.md 的 Kali NetHunter 说明。
 
 ---
 
