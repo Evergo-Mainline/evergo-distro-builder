@@ -25,7 +25,7 @@
 | 休眠 s2idle | 🟡 | 已验证可进/出（DVFS 同时启用也正常），resume 后显示/触摸/调频恢复；默认不自动休眠 |
 | 传感器 | 🟡 | TSL2522 光线、LSM6DSO 加速度、AK09918 磁力计：ALS/加速度可用，磁力计/陀螺仍需 SCP hub 支持 |
 | 基带 / SIM | ❌ | 无 CCCI/MDF 驱动，通话/短信/数据暂不支持，见 [CAMERA-MODEM](CAMERA-MODEM.md) |
-| 相机 | 🟡 | `camera-test` 分支：S5KJN1 已出 RAW10 像素、CSI-2/SENINF/PHY 与 CAM_A TG 已跑通；像素未进入 TG 像素通路、CQ 未启动，第一帧未取得。见 [相机文档](camera/README.md) |
+| 相机 | 🟡 | 三摄（S5KJN1 主摄 / IMX355 超广 / OV16A1Q 前摄）内核已通过 SENINF→CAMSV3 出图；发行版用户态集成待完成，见 [相机文档](camera/HANDOFF.md) |
 | NFC | ❌ | 本机无 NFC 硬件 |
 
 ## 面板与触摸
@@ -60,9 +60,9 @@
 | 部件 | 型号 / 说明 |
 |:---|:---|
 | 主摄 | S5KJN1 50 MP |
-| 超广角 | OV8856 8 MP |
-| 微距 | OV02 / GC02 2 MP |
-| 前摄 | IMX355 16 MP |
+| 超广角 | IMX355 8 MP |
+| 前摄 | OV16A1Q 16 MP |
+| 微距/辅助 | 未接入（当前内核未支持） |
 | NFC | 无硬件（仅框架 stub） |
 | 充电 IC | 仅 MT6360（无 sc8551/ln8000/mp2762 等快充 IC） |
 | 传感器 | TSL2522 光线、LSM6DSO 加速度/陀螺、AK09918 磁力计（vendor 全部经 SCP sensor hub） |
@@ -76,7 +76,7 @@
 3. **休眠默认不自动触发** — `s2idle` 已验证可进/出，可手动 `echo mem > /sys/power/state` 测试。
 4. **蓝牙不可用** — BT 核可上电、HCI 5.1，但无出厂地址，BlueZ 暂不可用。
 5. **面板必须选对** — 见上表。
-6. **无基带/相机/NFC** — 需要长期驱动工作。
+6. **无基带/NFC；相机用户态待集成** — 基带/NFC 需要长期驱动工作；三摄内核已出图，发行版打包见 [相机文档](camera/HANDOFF.md)。
 
 ## 虚拟化、Type-C/PD、Snap 与品牌信息
 

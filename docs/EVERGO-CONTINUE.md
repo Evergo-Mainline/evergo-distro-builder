@@ -7,26 +7,28 @@
 
 | 方向 | 状态 | 说明 | 相关 |
 |:---|:---|:---|:---|
-| 相机 bring-up（第一帧） | 🚧 进行中 | sensor 已输出 RAW10、CSI-2/TG 已通；仍缺"像素进入 TG 像素通路"和 CAM_A CQ 启动 | [camera/BRINGUP](camera/BRINGUP.md) |
+| 相机用户态打包 | 🚧 进行中 | 内核三摄已出图；libcamera 0.8/SPA/tuning/udev 尚未纳入发行版镜像 | [camera/HANDOFF](camera/HANDOFF.md) |
 | 电源键亮屏（DRM unblank 超时） | 🚧 未修 | 见 [MODULES](MODULES.md) 已知风险 #1 | [MODULES](MODULES.md) |
 | PSCI idle（`cpuidle-exp`） | 🚧 实验分支 | 状态生效，但压力/休眠下会挂，未合并 | [KERNEL](KERNEL.md) |
 | 蓝牙文件传输 | ❓ 待实测 | 内核配置已补，文件传输未验证 | [MODULES](MODULES.md) |
 
-## 📷 相机下一步（选项）
+## 📷 相机下一步
 
-1. **A（最快）**：短暂刷回 Android，运行时抓取 SENINF/CSI2 像素通路与 CQ 启动的寄存器写时序，抓完恢复 mainline
-2. **B**：拿到 MT6833 SENINF/CQ 寄存器手册或 vendor 预编译模块/源码
-3. **C**：降低目标，先验证 CAMSV 小数据通路
+1. 把已验证的 libcamera 0.8（`evergo-cam`）、PipeWire SPA（`evergo-rotation`）、S5KJN1 tuning、
+   PipeWire/udev 配置与 `snapshot-video-scale` 纳入 `rootfs-overlay.tar.gz` 和构建流程。
+2. 同步 `config/evergo.config`（IMX355/OV16A1Q/DW9768，关闭厂商 ISP6S）与内核 pin 到当前 `camera-clean`。
+3. 干净发行版镜像回归三摄预览/拍照/录像/切换；继续优化录像画质、卡顿与切换稳定性。
+4. 完成主摄 DW9768 VCM 自动对焦、标定与调优。
 
-详见 [camera/BRINGUP.md §6](camera/BRINGUP.md)。
+详见 [camera/HANDOFF.md](camera/HANDOFF.md)。
 
 ## 🔧 中期方向
 
 | 方向 | 说明 |
 |:---|:---|
-| 超广角/微距/前摄 | 主摄打通后，按同链路接 OV8856 / OV02 系 / IMX355（sensor 驱动已在树内） |
-| libcamera pipeline handler | MTK 平台 handler + sensor 3A；避免依赖 vendor 闭源库 |
-| 标定数据 | AF/闪光/LSC 数据在 vendor `/vendor/etc/camera`，格式未公开，需要逆向解析 |
+| 其它摄像头 | 主摄/超广/前摄已接入；微距/辅助摄像头尚未支持 |
+| 相机用户态打包 | 将 libcamera 0.8、PipeWire SPA、tuning 与 udev 规则纳入发行版 rootfs overlay |
+| 自动对焦/标定 | DW9768 VCM 已接入；libcamera CDAF、AF/闪光/LSC 标定待完成（vendor tuning 为私有格式） |
 | 基带 / SIM | 无 CCCI/MDF 驱动，属长期工程，见 [CAMERA-MODEM](CAMERA-MODEM.md) |
 
 ## 🧪 稳定性与体验

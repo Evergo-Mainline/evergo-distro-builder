@@ -146,7 +146,7 @@ ssh root@169.254.42.1        # 密码 evergo
 | Snap / squashfs | ✅ | XZ / ZSTD / LZ4 / LZO 全开 |
 | 虚拟化 / TUN / VHOST | ✅ | `kvm`、`vhost-net`、`tun` |
 | 基带 / 通话 | ❌ | 未移植 |
-| 相机 | ❌ | 未移植 |
+| 相机 | 🟡 | 三摄内核已出图（S5KJN1 / IMX355 / OV16A1Q）；用户态相机栈与发行版集成见 [相机文档](docs/camera/HANDOFF.md) |
 
 ---
 

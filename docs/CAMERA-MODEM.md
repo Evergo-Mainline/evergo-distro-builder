@@ -1,46 +1,25 @@
 # 📷 摄像头与基带支持分析
 
-这两项都**没有**在主线内核里实现，属于需要长期驱动工作的部分。这里记录现状、阻塞点和大致工作量，避免重复调研。
+> 摄像头部分已迁入相机文档；本页保留硬件摘要与基带调研，摄像头当前实现、构建集成与待办见
+> **[camera/HANDOFF.md](camera/HANDOFF.md)**。
+>
+> 主线 `camera-clean` 已通过 SENINF → CAMSV3 让主摄 S5KJN1、超广 IMX355、前摄 OV16A1Q 分时出图；
+> 旧 CAM_A/CQ、厂商 ISP6S 路线已废弃（与主线 CAMRAW 冲突）。
 
 ## 摄像头
 
-> **2025-11 更新**：本节"没有平台驱动"的旧结论已过时。
-> 相机 bring-up 现在在 `camera-test` 分支进行，已实现 SENINF/CSI-2、CAMSV30、CAMRAW 驱动与 vendor S5KJN1 寄存器表，
-> 并已验证 sensor 输出真实 RAW10 像素、CAM/CAMSV 能收到帧同步；**第一帧仍未取得**（像素未进入 TG 像素通路、CAM_A CQ 不执行）。
-> 最新状态、寄存器表与调试工具见 **[相机文档](camera/README.md)**；基带部分仍以本节为准。
-
-### 硬件
-
-来自 stock ROM `evergo_images_V14.0.4.0.TGBCNXM_13.0` 的 `super.img`（vendor 分区）：
-
-| 位置 | 型号 |
+| 项 | 内容 |
 |:---|:---|
-| 主摄 | S5KJN1 50 MP |
-| 超广角 | OV8856 8 MP |
-| 微距 | OV02（OV02A10/OV02C10 类）2 MP |
-| 前摄 | IMX355 16 MP |
-| 另见 | GC02 2 MP（同定位，随批次） |
+| 主摄 | 三星 S5KJN1 50 MP（i2c2 0x10，支持 4080x3072@30 与 1920x1080@60） |
+| 超广角 | 索尼 IMX355 8 MP（i2c4 0x1a，3280x2464 / 1640x1232） |
+| 前摄 | 豪威 OV16A1Q 16 MP（i2c4 0x10，2304x1728@30） |
+| 微距/辅助 | 未接入（当前内核未支持） |
+| 内核驱动 | `CONFIG_MTK_SENINF`、`CONFIG_MTK_CAMSV30`、`CONFIG_MTK_CAMRAW`、`CONFIG_REGULATOR_WL2866D`、`CONFIG_VIDEO_DW9768`，以及 S5KJN1/IMX355/OV16A1Q 三个 sensor 驱动；统一走 CAMSV3 → `/dev/video0` |
+| 用户态 | libcamera 0.8 软 ISP + PipeWire SPA fork（`~/libcamera-evergo`、`~/pw-clone`）；尚未打包进发行版镜像 |
+| 历史 | 早期“没有 MT6833 平台驱动”的结论已过时；CAM_A/CQ/厂商 ISP6S 调研仅作资料保留 |
 
-### 内核侧现状
-
-好消息：常见 sensor 的主线驱动在树里都有 —— `drivers/media/i2c/s5kjn1.c`、`ov8856.c`、`imx355.c`、`ov02a10.c`/`ov02c10.c`。
-
-~~坏消息：没有 MT6833 的相机平台驱动~~（旧结论；现在 `camera-test` 分支已有 seninf/camsv/camraw 驱动，见 [相机文档](camera/README.md)）。vendor 链路是：
-
-```
-sensor (MIPI CSI-2) -> seninf (CSI-2 receiver) -> camsys/imgsys ISP -> MDP -> DRM
-```
-
-主线 `drivers/media/platform/mediatek/` 只有 `jpeg`、`mdp3`、`vcodec`、`vpu`，没有 camsys ISP / seninf；设备树里也没有 `seninf`、`camsys`、`imgsys` 这些节点。仅有 sensor 驱动无法取流。
-
-### 需要的工作（粗略）
-
-1. DT：`seninf`（CSI-2 D-PHY + MIPI 控制器）、`camsys`/`imgsys`（ISP + MDP）节点、时钟/电源域、sensor 供电轨（DOVDD/DVDD/AVDD）与 GPIO；
-2. 驱动：MT6833 seninf（CSI-2 RX）、camsys ISP（至少 RAW→YUV 或 pass-through）、MDP 写回；可参考 MediaTek 上游 `mtk-isp` 的 MT8183/MT8195 版本，但寄存器布局不同；
-3. 用户侧：libcamera 的 MTK pipeline handler + sensor 3A（无 vendor 闭源库可用）；
-4. 标定：AF/闪光/LSC 等数据在 vendor `/vendor/etc/camera` 里，格式未公开。
-
-工作量：**数月级**，且需要大量硬件调试（MIPI 时序、ISP 同步、供电时序）。短期不做。
+硬件拓扑、寄存器、调试与发行版集成缺口详见 [camera/HANDOFF.md](camera/HANDOFF.md)、
+[camera/REGISTERS.md](camera/REGISTERS.md)、[camera/TOOLS.md](camera/TOOLS.md)。
 
 ## 基带 / SIM
 
@@ -65,6 +44,6 @@ A22x mainline 项目把 modem 作为长期目标，目前只能做到 **HS2 阶�
 
 ## 结论
 
-- 摄像头、基带都**不在**当前主线支持范围内，需要独立的驱动工程；
-- 如果以后要做，建议先做摄像头（Linux 主线有 sensor 驱动 + libcamera 生态），modem 最后做；
-- 传感器 hub（SCP）、充电/电量、显示、触摸、WiFi/BT、音频、振动、手电筒都已经在主线工作，见 [HARDWARE](HARDWARE.md)。
+- 摄像头：内核态三摄已可用；剩余工作是发行版用户态相机栈打包、录像/切换打磨与自动对焦/标定，见 [camera/HANDOFF.md](camera/HANDOFF.md)；
+- 基带：仍未支持，需要 CCCI/MDF 等长期驱动工程；
+- 传感器 hub（SCP）、充电/电量、显示、触摸、WiFi/BT、音频、振动、手电筒等见 [HARDWARE](HARDWARE.md)。

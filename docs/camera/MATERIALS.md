@@ -1,54 +1,57 @@
-# 📦 相机原始资料清单
+# 📦 相机资料与参考位置
 
-> 大文件不放进 git；本页记录资料位置、内容与来源，方便后续复现。
+> 大文件不进 git；本页只记录本机工作树、Android 抓取归档和参考资料的路径与用途。
+> 当前实现和结论以 [HANDOFF.md](HANDOFF.md) 为准。
 
-## 1. Android 运行态抓取（工作区）
+## 1. 当前工作树与软件栈
 
-路径：`D:\evergo\android-camera-dump\`（约 24MB）
-
-| 文件 | 内容 |
+| 路径 | 内容 |
 |:---|:---|
-| `final/live_regs.txt` | 相机预览时全窗口寄存器 dump：`SENINF_REG_ALL`（288 项）、`SENINF_ANA_ALL`（271 项）、CAMSYS/CAM/CAMSV 等 |
-| `final/161112330-*-main-P1CB-Preview_p1.reg` | P1 预览寄存器镜像（0x8000 字节，0xfefefefe = 未编程，3883 项已编程） |
-| `camA.txt` | CAM_A 全寄存器 dump（5092 行，2557 个唯一偏移） |
-| `camsv_live2.txt` | CAMSV3 运行态寄存器（41 项，本仓库 REGISTERS §4 的来源） |
-| `cq_ring_full_rebuilt.bin` / `cq_ring_cam_a_rebuilt.bin` | 重建的 CQ 环（439×8 字节，含 vendor IOVA 描述符） |
-| `cq_module_info.txt` / `cq_table_cam_a.txt` | CQ 模块表/描述符解析 |
-| `ANDROID_CAMERA_FULL_DUMP.md` | 抓取过程与结论汇总 |
-| `PERIPHERALS-STATUS.md` | 外设状态/调试属性记录 |
-| `dmesg.txt` / `logcat_p5.txt` / `trace_ioctl.txt` | 内核日志、HAL 日志、ISP ioctl 追踪 |
-| `m4u_buffer.txt` / `mtk_iommu.txt` | IOMMU/m4u 映射（含 CQ 环的 vendor IOVA） |
+| `/home/local/linux` | 内核源码，`camera-clean` 分支；相机驱动与 DTS 在此 |
+| `/home/local/evergo-distro-builder` | 发行版 rootfs/打包仓库；`docs/camera/` 与本目录的 `tools/camera/` |
+| `/home/local/libcamera-evergo` | libcamera 0.8 fork，分支 `evergo-cam`（soft IPA、旋转、S5KJN1/OV16A1Q 支持） |
+| `/home/local/pw-clone` | PipeWire fork，分支 `evergo-rotation`（修改 `libspa-libcamera.so` 尺寸枚举） |
+| `/home/local/snapshot-video-scale` | GNOME Snapshot 录像缩放/码率 helper |
+| `/home/local/evergo-uefi-port` | UEFI 启动链（外部 DTB 合并、ESP 加载、菜单/Android 槽） |
+| `/home/local/mt6833-port` | 非 git 实验台/归档（历史 `pack_*` 已移入 `archive/`；见下） |
+| `/home/local/kernel_xiaomi_mt6833` | 小米 4.14 vendor 内核源码（imgsensor、seninf、camera_isp、sensor 表） |
+| `/home/local/mt6895-ref`、`/home/local/k50-camera` | MT6895/ISP7.1 参考实现（寄存器偏移不可跨代照抄，仅可参考流程/编码） |
+| `/home/local/linux/camera-ref/` | 早期 Android 寄存器快照 bin（SENINF/CAM_A/CAMSV） |
 
-## 2. 原厂 ROM 与提取物
+## 2. Android 抓取与厂商资料
 
-| 位置 | 内容 |
+| 路径 | 内容 |
 |:---|:---|
-| `D:\evergo\rom\super.raw` | 原厂 super 镜像（9.1GB） |
-| `D:\evergo\rom\parts\vendor_a.img` | 已拆出的 vendor 分区（ext4） |
-| `/root/hal/`（WSL） | 从 vendor 提取的相机库：`libcamdrv_isp.so`、`libimageio*.so`、`libcameracustom*.so` 等 |
-| `/root/dtb_0.dtb`（WSL） | 从原厂 boot 镜像提取的 DTB（GCE/CAMSYS 陈旧映射的来源） |
-| `/root/android-kernel/`（WSL） | vendor 内核源码（含 `s5kjn1sunny_mipi_raw.c`、camera_isp.c、seninf 驱动等） |
+| `/home/local/mt6833-port/dump/archive/android-cam-dumps/` | stock MIUI 三摄抓取：`seninf_cam0/1/2*.bin`、`ana_stock_*.bin`（当前 SENINF/PHY 表的来源） |
+| `/home/local/mt6833-port/dblob.txt` | Android CAM_A（ISP6S）整块寄存器快照（历史） |
+| `/home/local/mt6833-port/camcap2/` | CAM_A/CAMSV/SENINF/mux 寄存器快照文本 |
+| `/home/local/mt6833-port/ispcap/` | CQ/ISP 会话抓包（`cqs-*`、`isp-*`、`rec-cq-*`） |
+| `/home/local/mt6833-port/hal/libcamdrv_isp.so` | vendor 相机 HAL 库 |
+| `/home/local/mt6833-port/hal/REVERSE_ENGINEERING.md` | 厂商 HAL 逆向笔记 |
+| `/home/local/mt6833-port/ref/ccmx/`、`/home/local/mt6833-port/ref-tree/` | 另一份 MT6833 移植（ccmx200）的 DTS/驱动片段与整树快照 |
+| `/home/local/mt6833-port/tools/` | 早期 Alpine rootfs 和打包工具（历史，当前发行版不用） |
 
-## 3. 工作区分析文档（早期调研）
+## 3. 内核仓库中的相机调研存档
 
-| 文件 | 内容 |
+以下文件保留在 `/home/local/linux`，是 bring-up 各阶段的详细记录/资料，**不是当前手册**：
+
+| 文件 | 说明 |
 |:---|:---|
-| `D:\evergo\CAMERA-SENINF-PLAN.md` | SENINF/CSI-2 侧调研与计划（44KB） |
-| `D:\evergo\CAMERA-ISP-PLAN.md` | CAMSYS/ISP/CQ 侧调研与计划（39KB） |
-| `D:\evergo\ANDROID_CAMERA_INVESTIGATION.md` | Android 抓取清单与方法 |
-| `D:\evergo\camera-doc.md` | 早期"相机/基带支持分析"（已过时，以本目录为准） |
+| `CAMERA-ULTRAWIDE.md` | IMX355 超广角硬件画像、stock 对比、PHY 窗口实测；部分结论已被后续多摄共存提交更新 |
+| `CAMERA-FRONT.md` | 前摄 OV16A1Q 电气事实、8-bit 通路、CAMSV 停流竞态、三摄 b677 验证记录 |
+| `CAMERA-CQ.md` | CAM_A CQ 专题；已废弃的 ISP6S 路线调查，仅作历史参考 |
+| `CAMERA-KERNEL-PLAN.md`、`CAMERA-ISP-PLAN.md`、`CAMERA-SENINF-PLAN.md` | 早期计划与分析（部分结论已过时） |
+| `CAMERA-BRINGUP.md`、`CAMERA-MODEM.md` | 早期硬件拓扑/调研与 modem 资料 |
+| `CAMERA-PREVIEW-ROTATION.md` | 旋转/尺寸需求的早期记录（后来由 libcamera/SPA 定制解决） |
+| `MAINLINE-WORKLOG.md` | 内核移植总工作日志（未跟踪文档，最新系统/UEFI/相机进度以它和本目录 HANDOFF 为准） |
 
-## 4. 调试工具源码/二进制
+## 4. 历史文档归档
 
-| 位置 | 内容 |
-|:---|:---|
-| `D:\evergo\tools\` | 设备端工具：`camcap`、`campeek`、`campoke`、`camdump`、`camgraph`、`camdirect7`、`caminfo` 等 |
-| 仓库 [`tools/camera/`](../../tools/camera/) | 上述工具源码 + Makefile（`make` 交叉编译 aarch64 静态二进制） |
-| `D:\evergo\agent-builds\` | 历史 boot 镜像：`camtest19`…`camtest28`、已知可用基线 `known-good-boot.img` |
-
-## 5. 复现抓取的方法概要
-
-- 寄存器：root + `/dev/mem`（或 vendor `/dev/camera-isp` mmap）
-- P1 镜像：相机预览时 dump CAM_A，按 0xfefefefe 标记识别未编程寄存器
-- CQ 环：读 `CAM_A 0x214/0x218` 得到 base/size，再从 m4u 映射或 `/proc/kcore` 读出 0xdb8 字节
-- 内核/HAL 日志：`dmesg`、`logcat -b all`、ISP ioctl 的 kprobe trace
+- 原 `HANDOFF-camera.md`（2026-12-05）与 `HANDOFF-2026-12-09.md` 已合并、删减并更新为本目录
+  [HANDOFF.md](HANDOFF.md)，并从内核仓库移除；完整旧文本可在内核仓库 git 历史中查到
+  （例如提交 `b9da0f52d docs: record the MT6833 evergo camera bring-up`）。
+- 已删除的旧流程不再维护：`D:\evergo\...` / WSL `/root/reposnap` / `/root/memtree` 构建路径、
+  `pack_bNNN.py` / COM24 串口流程、Alpine rootfs 工具链、CAM_A/CQ golden 回放脚本。
+- 抓取/差分方法概要（若需重新抓取）：在 stock MIUI root 下通过 `/dev/mem` 或 vendor
+  `/dev/camera-isp`、`/dev/seninf` mmap 读取寄存器窗口；同一场景连拍三次剔除动态寄存器；
+  对比时按物理基址窗口逐字差分。当前主线可直接用 `tools/camera/camdump`、`campeek` 读取运行态。

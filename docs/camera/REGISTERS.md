@@ -1,158 +1,107 @@
 # 📷 相机寄存器与数据格式速查（MT6833 / evergo）
 
-> 数值来自 Android 原厂运行态抓取（见 [MATERIALS.md](MATERIALS.md)）与 mainline 真机实测。
-> 写作目的：后续继续 bring-up 时直接查表，不用重新 dump。
+> 仅保留当前 **SENINF → CAMSV3 → /dev/video0** 主线的寄存器与格式事实。
+> CAM_A / CQ / 厂商 ISP6S 的寄存器调研已废弃，不再在本页维护；其历史资料见 [MATERIALS.md](MATERIALS.md)。
+> 所有值均来自当前内核源码、`~/linux/camera-ref` 的 stock 快照与真机实测。
 
 ## 1. 地址表
 
-| 模块 | 基址 | 关键偏移 |
+| 模块 | 基址 | 说明 |
 |:---|:---|:---|
-| CAMSYS_MAIN | `0x1a000000` | `0x0` CG_CON / `0x4` CG_SET / `0x8` CG_CLR / `0xc` SW_RST / `0x10` GCTL |
-| SENINF 全局 | `0x1a004000` | `0x0` TOP_CTRL / `0x8` TOP_MUX / `0x10` CAM_MUX_CTRL / `0x14` / `0x400` CAM_MUX / `0x410`/`0x418` CAM_MUX check |
-| SENINF mux0 | `0x1a004000 + 0xd00` | `0xd00` ctrl / `0xd04` ctrl1 / `0xd10` / `0xd20`/`0xd30` / `0xd28` |
-| SENINF mux1 | `0x1a004000 + 0x1d00` | `0x1d04=0x1f0209`、`0x1d20=0xbf0027c` 等（vendor 全配置） |
-| SENINF 实例 2 | `0x1a006000` | port0 的 CSI2 接收器：`0x1a006a00` 起 |
-| CAM_A | `0x1a030000` | 见 §2 |
-| CAM_A_INNER | `0x1a038000` | 独立 CQ 线程组（CQ_THR1/9..24） |
-| CAMSV3 | `0x1a092000` | 见 §4 |
-| MIPI D-PHY | `0x11c80000` | ANA 表（`0x0`/`0x1000` 两个 bank） |
-| GCE | `0x10228000` | 该 SoC DTB 的 CAMSYS 子系统映射是陈旧值，见 §5 |
+| CAMSYS_MAIN | `0x1a000000` | 时钟/复位顶层 |
+| SENINF | `0x1a004000` | 窗口 `0xa000`；每个 SENINF 实例步长 `0x1000` |
+| SENINF 实例 0（前摄） | `0x1a004000` | CSI2 块在实例内 `+0xa00` → `0x1a004a00` |
+| SENINF 实例 2（主摄） | `0x1a006000` | CSI2 块 `0x1a006a00` |
+| SENINF 实例 4（超广） | `0x1a008000` | CSI2 块 `0x1a008a00` |
+| CAMMUX | `0x1a004400` | 4 字节/字，每字节一个 cammux；`0x0400`/`0x0404` 为 cammux0..7 |
+| CAMSV3 | `0x1a092000` | 当前唯一采集引擎（三摄分时复用） |
+| MIPI D-PHY ANA | `0x11c80000` | 每 port 窗口步长 `0x4000`：port0 前摄，port1 主摄，port2 超广 |
+| IOMMU | `0x14016000` | CAMSV3 使用 larb13 port6（DT `iommus = <&iommu 0x1a6>`） |
 
-## 2. CAM_A（P1/RAW）
-
-### 控制/中断
+SENINF 内部偏移（相对 `0x1a004000`）：
 
 | 偏移 | 名称 | 说明 |
 |:---|:---|:---|
-| `0x004` | CTL_EN | vendor 预览值 `0x071effef` |
-| `0x008` | CTL_EN2 | `0x3a3ffd88`（vendor live） |
-| `0x00c` | CTL_EN3 | `0x01ebb01e`（vendor live） |
-| `0x014` | DMA_EN | IMGO_R1_EN = bit0；vendor live `0x000bf785` |
-| `0x040` | CTL_SEL | `0x06072d90` |
-| `0x048` | FMT_SEL | `0x01081091` |
-| `0x054` | CTL_MISC | P1 镜像 `0x00120074`；vendor live `0x00360075` |
-| `0x058` | CD_DONE_SEL | |
-| `0x074` | CTL_START | 写 1 启动对应 CQ 线程 |
-| `0x078` | CTL_START_ST | |
-| `0x07c` | CTL_SW_CTL | `0x0` idle / `0x4` reset 触发 |
-| `0x100` | RAW_INT_EN | vendor `0x00877c73` |
-| `0x104`/`0x108` | RAW_INT_STATUS/X | bit0=VS、bit1=SOF、bit14=HW_PASS1_DON |
-| `0x150`/`0x154`/`0x158` | INT6_EN/STATUS/STATUSX | CQ DONE 相关 |
+| `0x0010` | TOP_MUX | 每字节对应一个 mux 到 SENINF 实例的映射；主线 golden 为 `0x03020202`（按相机微调） |
+| `0x0060 + 4*port` | PHY port 选择 | port0=0x60、port1=0x64、port2=0x68；互斥单点置位 |
+| `0x0400` / `0x0404` | CAMMUX crossbar | 每字节一个 cammux：字索引 `k/4`，字节索引 `k%4`；`0x0404` 中 cammux5 为字节 1 |
+| `0x0410` | CAMMUX enable | 置 `BIT(0) \| BIT(k)`；cammux0 给 CAM_A 保留，当前采集用 cammux5（k=5） |
+| `0x0420` | CAM_MUX_OPT | cammux0 与 cammux5 的 VC/DT 配置，每个 cammux 4 字节 |
+| `0x0500` / `0x0504` | CAM_MUX_CHK0/1 | 检查窗口，打包 `(height << 16) \| width` |
+| `+0xd00 + 0x1000*mux` | mux 窗口块 | mux0 `0x0d00`、mux1 `0x1d00`；窗口寄存器 `+0x20/+0x28/+0x30` |
 
-### CQ
+各相机的路由表（与 `mtk_seninf.c` 的 `mt6833_cams[]` 一致）：
 
-| 偏移 | 名称 | vendor 运行值 |
+| 相机 | seninf_id | PHY port | CSI2 块 | TOP_MUX | CAMMUX 检查窗口 |
+|:---|:---:|:---:|:---|:---|:---|
+| 主摄 S5KJN1 | 2 | 1 | `0x1a006a00` | `0x03020202` | `0x0c000ff0`（4080×3072） |
+| 超广 IMX355 | 4 | 2 | `0x1a008a00` | `0x03020104` | `0x09a00cd0`（3280×2464） |
+| 前摄 OV16A1Q | 0 | 0 | `0x1a004a00` | `0x03020200` | `0x06c00900`（2304×1728） |
+
+CSI2 接收器（实例内 `+0xa00`）关键寄存器：
+
+| 偏移 | 值/含义 |
+|:---|:---|
+| `+0x00` | `0x0000000f`（4 lane 使能） |
+| `+0x04` | `0x001f0036`（对数据通路敏感，`0x1f0037` 会断流） |
+| `+0x10` | `0x00000106`（INT_EN） |
+| `+0x60`..`+0x6c` | `0x100 / 0x200 / 0x400 / 0x800`（4 lane） |
+| `+0xd4`（实例 `+0xad4`） | 收到的包头（主摄运行中约 `0x13ec002b`：行长 5100，DT `0x2b`） |
+| `+0xdc`（实例 `+0xadc`） | 接收活动计数，streaming 时持续递增 |
+| SENINF 实例 `+0x210` | 写 1 启动接收器控制（不属于 CSI2 块） |
+
+> 前摄与超广的某些实例（inst0/inst4）没有可写的 DT/VC option word：`0xa10` 保持 0 也可工作，
+> 且 `+0xd0/+0xd4` 是接收状态，**不要照抄主摄的 option 写**；驱动用 `skip_csi2_opt` 标记。
+
+## 2. CAMSV3（`0x1a092000`）
+
+驱动内部：`regs = base + 0x10`（模块寄存器）、`regs_tg = base + 0x120`、`regs_img0 = base + 0x420`。
+下表全部换算成相对 **CAMSV 基址的绝对偏移**：
+
+| 偏移 | 名称 | 值/说明 |
 |:---|:---|:---|
-| `0x200` | CQ_EN | `0x112`（bit0 EN、bit4 MODE、bit8 DONE_SEL） |
-| `0x210` | CQ_THR0_CTL | `0x21` |
-| `0x214` | CQ_THR0_BASEADDR | `0xf8662000`（低 32 位；完整 IOVA 带 0x2 前缀域） |
-| `0x218` | CQ_THR0_DESC_SIZE | `0xdb8`（3512 = 439×8） |
+| `0x0010` | MODULE_EN | `0x40000015`（bit30 + TG/PAK/IMGO 等）；bit4 `IMGO_EN` |
+| `0x0014` | FMT_SEL | 8-bit Bayer 为 `0x0`；需与协商格式一起写入 |
+| `0x0018` | INT_EN | 驱动使用 `0x00021871`（去掉 IMGO_ERR/OVERRUN 以免错误风暴） |
+| `0x001c` | INT_STATUS | bit0 VS1、bit4 TG_ERR、bit5 TG_GBERR、bit6 SOF、bit11/12 PASS1_DON、bit16 IMGO_ERR、bit17 OVERRUN |
+| `0x0020` | SW_CTL | bit1 为只读 reset 状态（读回 2 正常；不要写 0 想“解复位”） |
+| `0x002c` | IMGO_FBC | 运行中 `0x10` |
+| `0x0030` | CLK_EN | 运行值 `0x8005`（TG+PAK+DMA DP 时钟） |
+| `0x004c` | PAK | 8-bit Bayer 为 `0x48`（**真正决定打包**）；10-bit 为 `0x6`，旧的 `0x7` 是错误占位 |
+| `0x0130` | TG_SEN_MODE | `0x00012001` |
+| `0x0134` | TG_VF_CON | `0x1`（stream on 握手时置 `VFDATA_EN`） |
+| `0x0138` | TG_SEN_GRAB_PXL | `(width * w_factor) << 16` |
+| `0x013c` | TG_SEN_GRAB_LIN | `height << 16` |
+| `0x0140` | TG_PATH_CFG | 复位值 0；不要写 0x1000 |
+| `0x0168` | TG_FRAME_SIZE | `((width * w_factor) << 16) \| (height + 1)`，vendor-exact 回放后必须覆写 |
+| `0x016c` | TG_INTER_ST | 低字段可看 VS/SOF；不是简单帧计数 |
+| `0x0420` | IMGO_BASE | buffer IOVA（每帧由驱动更新） |
+| `0x0430` | IMGO_XSIZE | `width * w_factor - 1`（**像素数-1**，不是 stride-1） |
+| `0x0434` | IMGO_YSIZE | `height - 1` |
+| `0x0438` | IMGO_STRIDE | `sparams.imgo_stride \| bpl`（8-bit 时高半 `0x0807`） |
+| `0x043c` | IMGO_CON | `0x80000080`（厂商值） |
+| `0x0440` / `0x0444` | IMGO_CON2 / CON3 | `0x00400030` / `0x00200010` |
+| `0x0800` | CQ_EN | 主线保持 0（不走 CQ） |
+| `0x0804` | CQ/header DMA base | 必须指向 **长期有效的 coherent scratch 页**；硬件每帧写 0x00/0x30 两个状态字（不初始化会报旧 `iova=0x12` fault） |
+| `0x0a00` | FBC_IMGO_CTL1 | vendor 值 `0x8c00`；第一次 `PASS1_DON` 后由 IRQ 切到 `0x0c00`（提前写会 IMGO_ERR 风暴） |
 
-### TG / IMGO
+### 数据格式与几何规则
 
-| 偏移 | 名称 | 说明 |
-|:---|:---|:---|
-| `0x1f00` | TG_SEN_MODE | `0x00016001`（P1 镜像） |
-| `0x1f04` | TG_VF_CON | 写 1 启动 |
-| `0x1f08`/`0x1f0c` | TG_GRAB_PXL/LIN | |
-| `0x1f3c` | TG_INTER_ST | 不是简单帧计数 |
-| `0x4820` | IMGO_BASE_ADDR | P1 镜像中为 0（由 CQ 每帧 patch） |
-| `0x482c`/`0x4830`/`0x4834` | IMGO_XSIZE/YSIZE/STRIDE | P1 预览 `0x13eb`/…/`0x13f0` |
-| `0x4068` | IMGO_ERR | |
-| `0x40ac` | DMA_CQ_COUNTER | |
-
-### CQ 描述符编码（8 字节/条）
-
-```
-word0 = (cmd << 16) | (module << 27) | offset
-word1 = value（寄存器写）或 IOVA（DMA 类描述符）
-module: 3 = CAM_A
-END   = 0x06000000
-```
-
-- vendor 环共 439 条（0xdb8 字节），前几条是 CQ 上下文/CTL 寄存器写
-- 环里有 15 条携带 vendor IOVA 的描述符；在 mainline 中直接重放会导致 IOMMU 访问异常（曾挂起设备）
-- 环内容最终写入的寄存器值与 P1 预览镜像完全一致（即 P1 镜像就是"环执行后的寄存器状态"）
-
-## 3. SENINF / CSI2
-
-### 顶层
-
-```
-0x008 = 0x32100000   TOP mux 路由（vendor）
-0x010 = 0x03020202   CAM_MUX_CTRL
-0x014 = 0x00000004
-0x400..0x40c = CAM_MUX（每 cammux 4bit，vendor: 0x03020100/0x07060104/0x0b0a0908/0x0f0e0d0c）
-  cammux5 默认 ← mux1；mainline 驱动改为 ← 实际启动的 mux（mux0）
+```text
+8-bit Bayer:  FMT_SEL=0, PAK=0x48
+bpl        = ALIGN(DIV_ROUND_UP(width * bpp, 8), 16)
+sizeimage  = bpl * height + 4 KiB   (吸收 CAMSV 16 字节突发尾巴)
+XSIZE      = width * w_factor - 1
+STRIDE     = sparams.imgo_stride | bpl
 ```
 
-### mux0 块（0xd00，vendor golden）
+- 三颗传感器都只声明 8-bit Bayer mbus 码（主摄 `0x3002`、超广 `0x3014`、前摄 `0x3001`），
+  避免 10-bit 通路的 `RAW10 << 6` 与软 ISP 10-bit 统计直方图越界。
+- IMX355 的相位：未翻转默认是 `SRGGB8_1X8`（不是 BGGR）；S5KJN1 是 GRBG（不是 GBRG）。
+- 输出尺寸需 `width % 64 == 0`；小于 `1152x1536` 的请求曾触发 IMGO 半初始化/内存破坏，不要对外暴露。
 
-```
-0xd00 = 0x00000001
-0xd04 = 0x001f0208
-0xd10 = 0x80000000
-0xd20 = 0x0c000ff0
-0xd28 = 0x01fd0000
-0xd30 = 0x0c000ff0
-```
+## 3. 历史（已废弃）
 
-### CSI2 实例 2（port0，`0x1a006a00`）
-
-| 偏移 | vendor 值 | 说明 |
-|:---|:---|:---|
-| `0xa00` | `0x0000000f` | |
-| `0xa04` | `0x001f0036` | 对数据通路敏感（`0x1f0037` 会断流） |
-| `0xa10` | `0x00000106` | INT_EN |
-| `0xa14` | — | INT_STATUS（运行中为 0） |
-| `0xa20` | `0x002b0011` | DT/VC 相关 |
-| `0xa24` | `0x00300111` | |
-| `0xa60`-`0xa6c` | `0x100/0x200/0x400/0x800` | 4 lane 使能位图 |
-| `0xad4` | `0x13ec002b` | 收到的包头：行长 5100、DT 0x2b(RAW10) |
-| `0xadc` | 递增 | 接收活动计数（可用作"是否收包"判断） |
-
-### MIPI RX lane 块（`0x8000/0x8800/0x9000/0x9800`，每块 4 个）
-
-```
-+0x100 = 0x0000000a
-+0x244 = 0x00002105（仅低 16 位可写）
-+0x300 = 0x000004f1
-+0x444 = 0x00000001
-```
-
-## 4. CAMSV3
-
-| 偏移 | 名称 | vendor 值/说明 |
-|:---|:---|:---|
-| `0x010` | MODULE_EN | `0x40000015`（mainline 驱动用 `0x20000015`） |
-| `0x014` | FMT_SEL | `0x1` |
-| `0x018` | INT_EN | `0x31871`；bit16/17 为使能会引发错误风暴 |
-| `0x01c` | INT_STATUS | 位定义见下 |
-| `0x040` | SW_CTL | reset 相关 |
-| `0x04c` | PAK | vendor `6` |
-| `0x130` | TG_SEN_MODE | `0x00012001` |
-| `0x134` | TG_VF_CON | `0x1` |
-| `0x138`/`0x13c` | GRAB_PXL/LIN | `0x0ff00000`/`0x0c000000`（4080×3072） |
-| `0x140` | TG_PATH_CFG | `0x1000` |
-| `0x16c` | TG_INTER_ST | 帧/行状态计数 |
-| `0x420` | IMG0 base | vendor `0xf2400000`（IOVA） |
-| `0x430`/`0x434`/`0x438` | XSIZE/YSIZE/STRIDE | vendor `0x1fdf`/`0xbff`/`0xb1fe0` |
-| `0x43c`/`0x440`/`0x444` | CON/CON2/CON3 | `0x80000080`/`0x00400030`/`0x00200010` |
-
-### CAMSV 中断位（vendor `cam_regs.h`）
-
-```
-bit0  SV_VS1          bit6  SV_SOF_INT
-bit4  SV_TG_ERR       bit5  SV_TG_GBERR
-bit11 SV_HW_PASS1_DON bit12 SV_SW_PASS1_DON
-bit16 SV_IMGO_ERR     bit17 SV_IMGO_OVERRUN
-```
-
-运行中实际只观察到 `0x5`（VS1+TG_ST2）与 `0x41`（VS1+SOF），**从未出现 PASS1_DON**。
-
-## 5. 厂商数据来源与 GCE 注意点
-
-- **S5KJN1 vendor 寄存器表**：来自原厂内核 `s5kjn1sunny_mipi_raw.c`
-  - init 表 1321 条、preview（4080x3072@30fps）277 条
-  - 关键参数：pclk 560MHz、mipi_pixel_rate 504MHz、linelength 5894、framelength 3168、4 lane、settle_dc 40
-- **CAMSYS GCE 子系统**：原厂 DTB 中 `camsys_base = <0x18080000 0x1b ...>` 等值**与实际 CAM 地址（0x1a0x）不符**，属于陈旧映射；因此 GCE 的 subsys/PA 两条路径都无法写 CAM 寄存器（客户端本身可正常提交包）
+CAM_A（`0x1a030000`）与厂商 ISP6S/CQ 路线（CQ 描述符、`IMGO` 0x4820 窗口、`camraw` golden 回放等）
+是早期调查方向。结论是厂商 ISP6S 与主线 CAMRAW 抢寄存器/IOMMU，且 CAMSV 旁路方案已能稳定出图；
+相关数值不再作为实现依据，历史文本保存在 `~/linux` 的 `CAMERA-CQ.md`、`CAMERA-ISP-PLAN.md` 等存档中。
