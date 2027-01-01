@@ -58,23 +58,29 @@ ExecStart=/bin/sh -c 'for d in /dev/watchdog0 /dev/watchdog; do [ -e "$d" ] && {
 
 ## 启动类
 
-### 卡在 Redmi logo 不动
+> 当前启动链是 **UEFI（`boot_b`）+ ESP `/linux/Image` + `/linux/evergo.dtb`**；
+> 旧的 LK 单系统 `boot.img` / AVB 路径已退役。
 
-**原因**：`boot.img` 里没有 AVB footer。
+### 卡在 Redmi logo / 不进 UEFI 菜单
 
-**说明**：mainline 内核 + 解锁的 bootloader，那个 512 字节的 `AVB0` 尾巴看起来完全是死重。但实测**去掉它就卡在 LK 的 Redmi logo**，内核根本没被加载。
+**排查顺序**：
 
-**解法**：保留 AVB footer（`scripts/avb.py` 那段不要删）。
+1. 确认 `misc` 当前 active 槽是 B（`fastboot --set-active=b` 后重启）；
+2. 确认 `boot_b` 刷的是 `evergo-uefi-port` 的 `boot-uefi-v*.img`，不是旧 `boot.img` 或 Android boot；
+3. 确认 ESP 分区（FAT32，1 GiB）里有 `/linux/Image`、`/linux/evergo.dtb`，且路径、大小写正确；
+4. 若改过分区，确认 ESP 类型为 `EF00`、卷标 `ESP`，且 `misc` 分区仍在原位置未被破坏。
+
+详见 [DUAL-BOOT.md](DUAL-BOOT.md) 的分区、ESP 部署与槽切换章节。
 
 ---
 
-### `bootreason=lk_crash`，内核毫无输出就重启
+### UEFI 菜单出现但选 `Evergo Linux` 后黑屏/重启
 
-**原因**：Android boot image 头漏了 `name[16]` 字段。
+**原因**：`Image`/`evergo.dtb` 不匹配或损坏；或旧内核的 initramfs 仍按 `loop0` 挂载。
 
-**说明**：boot image v2 头里 `name[16]` 必须存在（可以全空）。少了它，后面的 `dtb_size` / `dtb_addr` 会**整体前移 16 字节**，LK 读到错误的 DTB 尺寸直接崩溃。
-
-**解法**：`scripts/mkbootimg.py` 里写满 1660 字节的头。
+**解法**：`Image` 与 `evergo.dtb` 必须成对更新；当前 builder 生成的 `Image` 内置支持 `/dev/sdc60`
+与旧 loop0 回退的 initramfs，fstab 为 `LABEL=evergo`。重刷 ESP 两个文件后重试；
+仍不行时确认 rootfs 确实写入 `ubuntu`（`/dev/sdc60`）分区。
 
 ---
 
@@ -105,10 +111,10 @@ ExecStart=/bin/sh -c 'for d in /dev/watchdog0 /dev/watchdog; do [ -e "$d" ] && {
 
 **排查顺序**：
 
-1. 确认 `boot.img` 的 `image_size` 正常（约 18-20 MB，不是 90 MB）—— initramfs 塞太大会出问题
-2. 确认 `dtb_size` 不是 0
-3. 屏幕拍照看有没有 `Kernel panic` 字样
-4. 换回**已验证能启动**的 boot.img 做对照，隔离是 boot 还是 rootfs 的问题
+1. 确认 UEFI 菜单能出现；不能出现先查 `boot_b`、`misc` 槽位与 ESP（见上文）
+2. 确认 ESP `/linux/Image` 与 `/linux/evergo.dtb` 存在且成对更新、大小非 0
+3. 屏幕拍照看有没有 UEFI 报错或 `Kernel panic` 字样；`earlycon=efifb` 会把早期日志画到屏上
+4. 换回**已验证能启动**的 `Image` + `evergo.dtb` 做对照，隔离是内核/DTB 还是 rootfs 的问题
 
 ---
 
@@ -653,45 +659,32 @@ At least one invalid signature was encountered.
 
 ---
 
-## 打包类
+## 打包 / 部署类
 
-### `fastboot -S 500M` 报 `data is too large`
+### 大 rootfs 镜像怎么传给设备
 
-**原因**：LK 对大块 sparse 有限制。
+Release 中的 `rootfs-*.simg` 是 Android sparse 镜像，`rootfs-*.img.gz` 是 gzip 原始镜像；
+双系统部署请用 TWRP/adb 或 SSH 把镜像写入 `ubuntu` 分区（`/dev/sdc60`），不要用
+`fastboot flash userdata`（那是旧单系统做法）。完整命令与流式写入示例见
+[DUAL-BOOT.md](DUAL-BOOT.md) 的「写入 Ubuntu rootfs」章节。
 
-**解法**：用 `-S 200M`。
-
----
-
-### Windows fastboot 崩 `std::bad_alloc`
-
-**原因**：Windows 版 fastboot 会把整个 6 GiB raw 镜像读进内存。
-
-**解法**（二选一）：
-
-```bash
-# 流式喂
-gunzip -c userdata.img.gz | fastboot -S 200M flash userdata -
-
-# 或先转稀疏（更快，6 GiB → 2.1 GB）
-img2simg userdata.img userdata.simg
-fastboot -S 200M flash userdata userdata.simg
-```
+- 设备端 TWRP 缺少 `gzip`/`resize2fs`/`e2fsck` 时，可在宿主机解压后用 adb 流式写入，或写完后在
+  临时 Linux 救援环境执行 `e2fsck -fy` + `resize2fs`（不要在挂载状态下操作）；
+- 首次启动 initramfs 也会自动完成扩容，因此写完 raw 镜像后不手动 `resize2fs` 也可启动。
 
 ---
 
-## 试过但放弃的方案
+## 历史方案（已退役）
 
 | 方案 | 结果 |
 |:---|:---|
 | f2fs 离线扩容（`resize.f2fs`） | ❌ 永久卡死 + 损坏文件系统 |
 | f2fs 在线扩容（内核 ioctl） | ❌ 内核只实现缩小 |
-| 100 GiB 整镜像 | ✅ 能构建，但产物 940 MB / 2.2 GB，且违背「小镜像」原则 |
-| Alpine initramfs（PE 式调试环境，39 MB） | ❌ panic |
-| Alpine initramfs 精简版（15 MB） | ❌ 仍 panic |
-| 去掉 AVB footer | ❌ LK 卡 Redmi logo |
+| 100 GiB 整镜像 | ✅ 能构建，但产物过大，违背「小镜像」原则 |
+| LK 单系统 `boot.img` + AVB footer | 已随当前 UEFI 外部 DTB 启动链退役 |
+| 旧 LK initramfs（固定 loop0 偏移） | 已改为优先 `/dev/sdc60` + 旧 loop0 回退 |
 
-最终方案：**4.7 MB 手写 busybox initramfs + ext4 + `resize2fs`**，四个发行版的 rootfs 全部能启动。
+当前方案：**约 4.7 MB 手写 busybox initramfs + ext4 rootfs（`LABEL=evergo`）+ `resize2fs` + UEFI 外部 DTB**。
 
 ---
 
@@ -721,7 +714,7 @@ CONFIG_SQUASHFS_LZO=y
 ```
 
 然后重新构建内核。`build.sh` 会在 `make olddefconfig` 之后检查这几项，缺了直接报错退出；
-CI 的 boot job 也会在构建完成后校验，防止再退回只有 ZLIB 的配置。
+CI 的 kernel job 也会在构建完成后校验，防止再退回只有 ZLIB 的配置。
 验证：
 
 ```bash

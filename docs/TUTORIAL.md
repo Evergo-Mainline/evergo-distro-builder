@@ -1,6 +1,8 @@
 # 📖 刷机与使用教程
 
-> 从下载到能用，一步步来。遇到问题查 [踩坑记录](TROUBLESHOOTING.md)。
+> 从下载到能用，一步步来。本文面向 **UEFI + ESP + 外部 DTB** 的当前构建，
+> 完整分区与 Android 双系统步骤见 [Android + Linux 双系统](DUAL-BOOT.md)。遇到问题查
+> [踩坑记录](TROUBLESHOOTING.md)。
 
 ## 目录
 
@@ -40,99 +42,63 @@
 ### 文件命名规则
 
 ```
-boot-<发行版>-<内存>gib.img            ← 引导镜像（约 128 MB）
-userdata-<发行版>-<内存>gib.img.gz     ← 根文件系统（首次开机自动扩容）
-SHA256SUM-<发行版>-<内存>gib.txt       ← 校验和
+Image                                  ← arm64 EFI-stub 内核（内嵌 initramfs）
+evergo.dtb                             ← 外部设备树（含三摄/面板/触摸）
+rootfs-<发行版>[-<edition>].img.gz     ← ext4 根文件系统（LABEL=evergo）
+rootfs-<发行版>[-<edition>].simg       ← Android sparse 镜像（写入 ubuntu 分区用）
+SHA256SUMS                             ← 发布文件校验和
 ```
+
+> 📏 GitHub Release 单文件上限 2 GiB：超过限制的 rootfs（常见于 `desktop`）只上传到
+> Actions artifacts，请到对应 workflow run 下载。
 
 ### 选哪个
 
-| 你的手机 | 选 |
+| 项目 | 选择 |
 |:---|:---|
-| 4 GiB RAM | `6gib`（向下兼容） |
-| 6 GiB RAM | `6gib` |
-| 8 GiB RAM | **必须** `8gib` |
-
-> ⚠️ 内存变体只影响内核设备树。选错了内存映射不对，起不来。
+| 发行版 | `arch` / `debian` / `ubuntu` / `fedora` |
+| 图形界面 | 仅 Ubuntu 提供 `xfce` / `phosh` / `desktop`；其他发行版用 `minimal` |
+| RAM 大小 | 无需选择：同一份 `Image` + `evergo.dtb` 适配 4 / 6 / 8 GiB |
+| 面板 | 无需选择：UEFI 自动识别 Tianma / CSOT 并加载对应触摸固件 |
 
 ### 校验（建议）
 
 ```bash
 # Linux / macOS
-sha256sum -c SHA256SUM-debian-6gib.txt
+sha256sum -c SHA256SUMS
 
-# Windows
-certutil -hashfile userdata-debian-6gib.img.gz SHA256
+# Windows（逐个文件）
+certutil -hashfile rootfs-ubuntu-desktop.img.gz SHA256
 ```
 
 ---
 
-## 三、刷入
+## 三、部署（UEFI + 双系统）
 
-### 3.1 解压
+当前版本的启动链是 **UEFI + FAT32 ESP + 独立 ext4 `ubuntu` 分区**，并支持与 Android 双系统
+共存。完整步骤（含 `parted` 分区、ESP 部署、UEFI 菜单与槽切换、回滚救援）见
+[**Android + Linux 双系统**](DUAL-BOOT.md)。下面是概要：
 
-```bash
-gunzip userdata-debian-6gib.img.gz
-```
+1. **UEFI 预启动镜像**：使用 `evergo-uefi-port` 构建的 `boot-uefi-v*.img`，
+   在 fastboot 下写入 B 槽（`fastboot flash boot_b boot-uefi-v*.img`）；
+2. **分区**：按 DUAL-BOOT 准备 `ubuntu`（ext4）与 `esp`（FAT32）分区；
+3. **ESP**：放入 `/linux/Image`、`/linux/evergo.dtb` 以及 UniXNU 配置：
 
-Windows 用 7-Zip 右键解压，或 PowerShell：
+   ```bash
+   mount /dev/sdc61 /mnt/esp        # ESP，PARTLABEL=esp
+   mkdir -p /mnt/esp/linux
+   cp Image evergo.dtb /mnt/esp/linux/
+   sync
+   umount /mnt/esp
+   ```
 
-```powershell
-# 需要 7-Zip
-& "C:\Program Files\7-Zip\7z.exe" x userdata-debian-6gib.img.gz
-```
+4. **rootfs**：把 `rootfs-*.simg` 或解压后的 `rootfs-*.img` 写入 `ubuntu` 分区
+   （TWRP/adb 或 SSH `dd`，具体命令见 [DUAL-BOOT §5.2](DUAL-BOOT.md#52-写入-ubuntu-rootfs-到-ubuntu-分区)）；
+5. **重启**：进入 UEFI 菜单选择 `Evergo Linux`；选 `Android (Slot A)` 回 Android，
+   从 Android 回 Linux 用 `fastboot --set-active=b` 后重启。
 
-### 3.2 进 fastboot
-
-手机关机，**同时按住 音量下 + 电源**，屏幕出现兔子/FASTBOOT 字样。
-
-```bash
-fastboot devices          # 应该列出一串序列号
-```
-
-### 3.3 刷三个分区
-
-```bash
-fastboot -S 200M flash boot_a    boot-debian-6gib.img
-fastboot -S 200M flash boot_b    boot-debian-6gib.img
-fastboot -S 200M flash userdata  userdata-debian-6gib.img
-
-fastboot reboot
-```
-
-> **为什么刷两次 boot？**
->
-> 手机是 A/B 双槽。两个槽都刷，避免槽切换后刷回安卓或起不来。
-
-> **为什么必须加 `-S 200M`？**
->
-> LK 对单块 sparse 数据有上限，块太大会报 `Failed (remote: 'data is too large')`。
-
-### Windows 用户注意
-
-Windows 版 `fastboot` 会把整个 6 GiB 文件读进内存，然后崩：
-
-```
-libc++abi: terminating due to uncaught exception of type std::bad_alloc
-```
-
-两个解决办法：
-
-**方法一：转稀疏镜像（推荐，更快）**
-
-```bash
-# 需要 img2simg，可从 android-sdk-libsparse-utils 或 WSL 里拿
-img2simg userdata-debian-6gib.img userdata.simg
-fastboot -S 200M flash userdata userdata.simg
-```
-
-6 GiB → 约 2.1 GB，刷写时间从 8 分钟降到 2 分钟。
-
-**方法二：在 WSL / Linux 里流式喂**
-
-```bash
-gunzip -c userdata-debian-6gib.img.gz | fastboot -S 200M flash userdata -
-```
+> 旧的 LK 单系统 `boot.img` / `userdata` 刷法已随本版本构建链退役；若使用旧 Release，
+> 请参考对应历史版本的刷机说明。
 
 ---
 
@@ -143,7 +109,7 @@ gunzip -c userdata-debian-6gib.img.gz | fastboot -S 200M flash userdata -
 | 阶段 | 耗时 |
 |:---|:---|
 | 内核启动 + USB 网卡枚举 | ~20 秒 |
-| 首次扩容（6 GiB → 106 GiB） | 1-10 分钟 |
+| 首次扩容（6 GiB → 所在分区，双系统验证机 64 GiB） | 1-10 分钟 |
 | 用户态启动到 SSH | ~60 秒 |
 | **之后每次开机** | **~60-90 秒** |
 
@@ -152,7 +118,7 @@ gunzip -c userdata-debian-6gib.img.gz | fastboot -S 200M flash userdata -
 ```
 初始镜像 6 GiB  →  挂载 → e2fsck → resize2fs → 重新挂载 → 打标记
                  ↓
-            整块 eMMC 可用空间 ~106 GiB
+        所在分区（双系统为 ubuntu 64 GiB）
 ```
 
 `resize2fs` 只扩元数据，所以很快。完成后会在根目录留一个 `/.evergo-grown` 标记，**下次开机跳过**。
@@ -163,7 +129,7 @@ gunzip -c userdata-debian-6gib.img.gz | fastboot -S 200M flash userdata -
 
 ## 五、联网
 
-> ⚠️ **没有串口！** COM / 串口控制台已完全移除。手机只能通过 **USB RNDIS 网卡**接入。
+> ⚠️ **没有串口！** COM / 串口控制台已完全移除。手机通过 **USB CDC-NCM/RNDIS 网卡**接入。
 
 ### 手机的两个身份
 
@@ -284,7 +250,7 @@ evergo-first-login --force
                `+oooooo:             Packages 203 (dpkg)
                -+oooooo+:            Shell    bash
              `/:-:++oooo+:           Memory   495 MiB / 5.63 GiB
-            `/++++/+++++++:          Disk     2.1 GiB / 106 GiB (2%) ext4
+            `/++++/+++++++:          Disk     2.1 GiB / 63 GiB (3%) ext4
            `/+++ooooooooooooo/`      CPU      mt6833 (8)
           ./ooosssso++osssssso+      -----------
          .oossssso-````/ossssss+     Network  usb0
@@ -374,13 +340,13 @@ chmod +x /etc/hotplug.d/net/40-evergo-usb
 
 | 现象 | 原因 | 怎么办 |
 |:---|:---|:---|
-| 网卡**完全没出现** | 内核没启动 / 线只能充电 | 换线；确认刷的是对的 boot.img |
+| 网卡**完全没出现** | 内核没启动 / 线只能充电 | 换线；确认 UEFI 菜单与 ESP `/linux/Image` + `evergo.dtb` |
 | 网卡 **Disconnected** | initramfs 阶段，正在扩容 | 等 1-10 分钟 |
 | 网卡 **Up 但 ping 不通** | 还没到用户态 | 再等；看屏幕有没有报错 |
-| **ping 通但 22 端口关** | sshd 没启动 | 插显示器看屏幕；查 [踩坑](TROUBLESHOOTING.md) |
-| **反复回到 Redmi logo** | boot.img 问题 | 查 [踩坑记录](TROUBLESHOOTING.md#启动类) |
+| **ping 通但 22 端口关** | sshd 没启动 | 查 [踩坑](TROUBLESHOOTING.md) |
+| **卡在 Redmi logo / 不进 UEFI 菜单** | `boot_b` 未刷入或 ESP 缺少启动文件 | 重新 fastboot 刷 UEFI 镜像；检查 ESP `/linux/Image`、`/linux/evergo.dtb` |
 | **开机后每 50 秒重启** | 看门狗没被喂 | 查 [踩坑记录](TROUBLESHOOTING.md#重启循环类) |
-| **根分区还是 6 GiB** | 扩容失败 | 查 [踩坑记录](TROUBLESHOOTING.md#文件系统类) |
+| **根分区还是 6 GiB** | 扩容失败或未挂到 `ubuntu` 分区 | 查 [踩坑记录](TROUBLESHOOTING.md#文件系统类) |
 | `pacman -Sy` / `apt update` 失败 | 手机没外网 | 插路由器，别插电脑 |
 
 更多 → **[docs/TROUBLESHOOTING.md](TROUBLESHOOTING.md)**
@@ -389,12 +355,14 @@ chmod +x /etc/hotplug.d/net/40-evergo-usb
 
 ## 回滚到 Android
 
+如果保留了 Android 分区（双系统）：在 UEFI 菜单选择 `Android (Slot A)`，或：
+
 ```bash
 fastboot --set-active=a
 fastboot reboot
 ```
 
-Android 会要求重新格式化 data 分区（因为被 Linux 覆盖了）。
+Android 可能会要求重新格式化 data 分区（如果它被 Linux 改动过）。
 
 想彻底恢复原厂：用小米官方线刷工具（MiFlash）刷完整包。
 

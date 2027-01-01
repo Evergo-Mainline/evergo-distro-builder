@@ -6,12 +6,12 @@
 
 | 子系统 | 状态 | 备注 |
 |:---|:---:|:---|
-| 主控 / 存储 | ✅ | 128 GB eMMC，首次启动自动扩到 ~106 GiB；DRAM 大小从 LK 读回，一份 boot.img 适配 4/6/8 GiB |
+| 主控 / 存储 | ✅ | 128 GB UFS 2.2；双系统 rootfs 首次启动自动扩到 `ubuntu` 分区（验证机 64 GiB）；UEFI 将实际内存/预留区合并进外部 DTB，一份 `Image`+`evergo.dtb` 适配 4/6/8 GiB |
 | 显示 | ✅ | mediatek-drm + 90 Hz 面板；息屏/唤醒/resume 均已修 |
 | 触摸 | ✅ | Novatek NT36672C（SPI，固件内嵌并按面板自动选择）；休眠唤醒后自动复位 |
 | GPU | ✅ | Panfrost (Mali-G57 MC2)，DVFS **390–1068 MHz**；OPP 电压 781.25 / 800 / 850 mV，见 [KERNEL](KERNEL.md) |
-| Wi-Fi | ✅ | MT6631 / gen4m + WMT，固件内嵌 boot.img |
-| 蓝牙 | 🟡 | CONNSYS BT 核可通过 WMT 上电（HCI 5.1），但出厂地址主线读不到，BlueZ 暂不可用 |
+| Wi-Fi | ✅ | MT6631 / gen4m + WMT，固件随 rootfs `/lib/firmware` 提供，`wmt-init` 拉起 CONNSYS |
+| 蓝牙 | 🟡 | CONNSYS BT 核可通过 WMT 上电（HCI 5.1）；initramfs 生成并持久化本地 BD 地址，BlueZ 传输待实测 |
 | USB 网络 | ✅ | CDC-NCM，直连电脑 169.254.42.1，插路由器可上网 |
 | SSH | ✅ | 密码登录（root/evergo），首次登录有配置向导 |
 | 音频 | ✅ | MT6833 AFE + MT6359 codec + AW8697 功放；麦克风/耳机 |
@@ -25,19 +25,21 @@
 | 休眠 s2idle | 🟡 | 已验证可进/出（DVFS 同时启用也正常），resume 后显示/触摸/调频恢复；默认不自动休眠 |
 | 传感器 | 🟡 | TSL2522 光线、LSM6DSO 加速度、AK09918 磁力计：ALS/加速度可用，磁力计/陀螺仍需 SCP hub 支持 |
 | 基带 / SIM | ❌ | 无 CCCI/MDF 驱动，通话/短信/数据暂不支持，见 [CAMERA-MODEM](CAMERA-MODEM.md) |
-| 相机 | 🟡 | 三摄（S5KJN1 主摄 / IMX355 超广 / OV16A1Q 前摄）内核已通过 SENINF→CAMSV3 出图；发行版用户态集成待完成，见 [相机文档](camera/HANDOFF.md) |
+| 相机 | 🟡 | 三摄（S5KJN1 主摄 / IMX355 超广 / OV16A1Q 前摄）内核通过 SENINF→CAMSV3 出图；`config/camera` 静态配置与 Ubuntu desktop 的 libcamera 0.8/PipeWire SPA/Snapshot 用户态构建已接入，实机回归待继续，见 [相机文档](camera/HANDOFF.md) |
 | NFC | ❌ | 本机无 NFC 硬件 |
 
 ## 面板与触摸
 
-这台机器有两种 K16A 面板，**刷机时必须选对**：
+这台机器有两种 K16A 面板，当前内核会按 UEFI 合并进外部 DTB 的 `/chosen/evergo,lcm`
+自动识别实际面板并选择对应触摸固件：
 
-| 面板 | 兼容字符串（`PANEL=`） | 触摸固件 |
+| 面板 | 兼容字符串（`PANEL=` 回退值） | 触摸固件 |
 |:---|:---|:---|
-| Tianma | `k16a_36_02_0a_vdo,lcm`（默认） | `novatek_ts_fw.bin` |
+| Tianma | `k16a_36_02_0a_vdo,lcm` | `novatek_ts_fw.bin` |
 | CSOT | `k16a_42_02_0b_vdo,lcm` | `novatek_ts_ct_fw.bin` |
 
-选错的表现：显示/触摸几何异常、屏幕某一侧触摸不灵。触摸固件由设备树里的面板节点自动选择（构建时打补丁 `config/patches/0003-novatek-touch-fw-by-panel.patch`），不需要手动换固件。
+两块触摸固件都已内嵌进 `Image`，因此正常启动不需要手动设置 `PANEL`；`PANEL=` 只在 A/B
+测试时作为 DTS compatible 回退值。若面板/触摸信息异常，表现为显示/触摸几何异常或某一侧触摸不灵。
 
 ## 硬件清单（来自 stock ROM 分析）
 

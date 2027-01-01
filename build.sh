@@ -1,27 +1,31 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build the evergo (Redmi Note 11T 5G / MT6833) images - multi-distro.
+# Build the evergo (Redmi Note 11T 5G / MT6833) UEFI boot artifacts and
+# per-distribution root filesystems.
+#
+# The handset boots through UEFI (evergo-uefi-port) with an external DTB:
+#   ESP /linux/Image        this script's out/Image (EFI-stub kernel + initramfs)
+#   ESP /linux/evergo.dtb   this script's out/evergo.dtb (UEFI merges LK data into it)
+#   GPT ubuntu partition    root filesystem built here (rootfs.img/.img.gz/.simg)
 #
 # Produces, in out/:
-#   boot.img            kernel + minimal initramfs (switch_root only)
-#   userdata.img.gz     <distribution> on ext4, sizes from ROOTFS_MB
-#   userdata.simg       the same filesystem in Android sparse format (for fastboot -S)
+#   Image                   arm64 EFI-stub kernel with the busybox initramfs embedded
+#   evergo.dtb              external device tree matching Kernel 7.3 / camera tree
+#   esp/linux/{Image,evergo.dtb}  copy-paste staging directory for the ESP partition
+#   rootfs.img              <distribution> on ext4 (LABEL=evergo), size from ROOTFS_MB
+#   rootfs.img.gz           gzip image for dd/TWRP/SSH transfer
+#   rootfs.simg             Android sparse image (fastboot -S compatible)
 #
-# This replaced an earlier Alpine/ext4 build.  What changed and why:
-#   * rootfs     Alpine -> Arch Linux ARM, ext4 -> f2fs (what the phone's userdata is
-#                meant to hold; mounted through a loop at a fixed offset)
-#   * initramfs  no longer carries an installer: it mounts the existing filesystem and
-#                hands over, so a reflash of boot.img alone keeps the system
-#   * USB        g_serial (serial console) -> g_ether (RNDIS only).  There is no COM
-#                port at all now; the phone is reached over the network
-#   * USB speed  full-speed -> high-speed.  The author pinned full-speed because of
-#                BABBLE with the configfs composite gadget; with the simpler legacy
-#                g_ether path high-speed is stable and measured ~5x faster
-#   * login      fastfetch welcome, first-login wizard (user/hostname/password),
-#                password-only SSH
+# The initramfs mounts the dedicated dual-boot GPT partition (/dev/sdc60, PARTLABEL
+# ubuntu) when present and falls back to the legacy single-system loop0 offset on
+# /dev/sdc.  It grows the ext4 filesystem to its partition on first boot and supports
+# an early `evergo.shrink=<size>` hook.
 #
-# Everything except the kernel is reproducible offline; the kernel build needs the
-# cross toolchain and ccache.
+# USB networking uses configfs NCM (RNDIS fallback), high-speed, no serial console;
+# the phone is reachable at 169.254.42.1 after boot.
+#
+# Everything except downloads/kernel source is reproducible offline; the kernel build
+# needs the aarch64 cross toolchain and optionally ccache.
 set -euo pipefail
 
 usage() {
@@ -32,22 +36,28 @@ Usage: ./build.sh [--help]
 
 Environment:
   DISTRO        arch | debian | ubuntu | fedora        (default: arch)
-  EDITION       minimal | xfce | desktop              (default: minimal)
-  RAM_GIB       6 | 8  (label only; one image boots all variants)
+  EDITION       minimal | xfce | desktop | phosh      (default: minimal)
+                graphical editions are currently Ubuntu-only
   PANEL         auto = kernel identifies the panel from /chosen  (default)
                 k16a_36_02_0a_vdo,lcm (Tianma) or
-                k16a_42_02_0b_vdo,lcm (CSOT) to force one
-  ROOTFS_MB     rootfs size in MiB                    (default: 6144, desktop 12288)
-  KERNEL_ONLY   1 = kernel + boot.img only            (default: 0)
-  BOOT_IMG      reuse an existing boot.img (skips kernel build)
+                k16a_42_02_0b_vdo,lcm (CSOT) to force a fallback compatible
+  ROOTFS_MB     rootfs image size in MiB
+                (default: minimal 6144, xfce 8192, phosh 10240, desktop 12288)
+  KERNEL_ONLY   1 = build Image + evergo.dtb only (skip distribution rootfs)
+  ROOTFS_ONLY   1 = build rootfs images only (skip kernel + initramfs)
+  INITRAMFS_ROOTFS
+                rootfs tree providing e2fsck/resize2fs for the initramfs;
+                required with KERNEL_ONLY=1 when the build host lacks them
   KERNEL_REPO   kernel git URL        (default: Evergo-Mainline/linux_evergo)
   KERNEL_COMMIT kernel commit to pin  (default: validated camera-clean tip)
   CAMERA_USERLAND auto | on | off     (default: auto; on for Ubuntu desktop)
                 on  = build/install libcamera + PipeWire SPA + Snapshot helper
                 off = kernel/config/udev only, skip camera userland build
+  MIRROR_HOST   package/rootfs mirror for Alpine tools and distro scripts
+  ARCH_TARBALL  reuse a downloaded Arch Linux ARM rootfs tarball
 
-Outputs (in out/): boot.img, userdata.simg, userdata.img.gz
-Docs: docs/BUILDING.md
+Outputs (in out/): Image, evergo.dtb, esp/linux/, rootfs.img, rootfs.img.gz, rootfs.simg
+Docs: docs/BUILDING.md, docs/DUAL-BOOT.md
 EOF
 }
 
@@ -64,38 +74,47 @@ KERNEL_BRANCH="${KERNEL_BRANCH:-master}"
 # Pinning by SHA keeps builds reproducible.
 KERNEL_COMMIT="${KERNEL_COMMIT:-e0ba36305cc980f15a7c31db4642a36c65102974}"
 KERNEL_SRC="${KERNEL_SRC:-}"             # reuse an existing checkout if set
-RAM_GIB="${RAM_GIB:-6}"                  # label only: one image serves 4/6/8 GiB now
-PANEL="${PANEL:-auto}"  # auto = let the kernel identify it (see evergo_lcm())
-EDITION="${EDITION:-minimal}"             # minimal | xfce | desktop (ubuntu only)
+PANEL="${PANEL:-auto}"                    # auto = let the kernel/UEFI identify it
+EDITION="${EDITION:-minimal}"             # minimal | xfce | desktop | phosh
+DISTRO="${DISTRO:-arch}"                  # arch | debian | ubuntu | fedora
+KERNEL_ONLY="${KERNEL_ONLY:-0}"
+ROOTFS_ONLY="${ROOTFS_ONLY:-0}"
+INITRAMFS_ROOTFS="${INITRAMFS_ROOTFS:-}"
+ARCH_TARBALL="${ARCH_TARBALL:-}"          # reuse a downloaded Arch ARM rootfs tarball
 CAMERA_USERLAND="${CAMERA_USERLAND:-auto}"  # auto | on | off (camera userspace build)
+case "${DISTRO}" in
+    arch|debian|ubuntu|fedora) ;;
+    *) echo "!! DISTRO must be arch|debian|ubuntu|fedora (got: $DISTRO)" >&2; exit 1 ;;
+esac
+case "$EDITION" in
+    minimal|xfce|desktop|phosh) ;;
+    *) echo "!! EDITION must be minimal|xfce|desktop|phosh (got: $EDITION)" >&2; exit 1 ;;
+esac
 case "$CAMERA_USERLAND" in
     auto|on|off) ;;
     *) echo "!! CAMERA_USERLAND must be auto|on|off (got: $CAMERA_USERLAND)" >&2; exit 1 ;;
 esac
-# a desktop rootfs needs much more room than the minimal one
-if [ -z "${ROOTFS_MB:-}" ]; then
-    [ "$EDITION" = desktop ] && ROOTFS_MB=12288 || ROOTFS_MB=6144
+if [ "$KERNEL_ONLY" = 1 ] && [ "$ROOTFS_ONLY" = 1 ]; then
+    echo "!! KERNEL_ONLY=1 and ROOTFS_ONLY=1 are mutually exclusive" >&2
+    exit 1
 fi
-# Which distribution to put in the image.  Each one is built by its own script,
-# scripts/distro-$DISTRO.sh, which populates a plain directory; the image creation,
-# initramfs and boot.img packing below are shared by all of them.
-DISTRO="${DISTRO:-arch}"                         # arch | debian | ubuntu | fedora
-# CI compiles the kernel once (job "boot") and lets the other distro jobs reuse that
-# boot.img; set BOOT_IMG to a prebuilt boot image to skip the whole kernel/initramfs
-# half of this script and only build the rootfs + userdata images.
-BOOT_IMG="${BOOT_IMG:-}"
-# CI builds the boot image once per RAM variant in a job that does not want to build
-# any distribution rootfs at all: KERNEL_ONLY=1 skips the rootfs/userdata half, and
-# INITRAMFS_ROOTFS points at a tiny rootfs (Alpine minirootfs + e2fsprogs) that provides
-# the e2fsck/resize2fs binaries the initramfs needs for the first-boot grow.
-KERNEL_ONLY="${KERNEL_ONLY:-0}"
-INITRAMFS_ROOTFS="${INITRAMFS_ROOTFS:-}"
-ARCH_TARBALL="${ARCH_TARBALL:-}"         # reuse a downloaded Arch ARM rootfs tarball
-# mirror used to fetch packages during the build.  The Chinese mirrors are unreachable
-# from GitHub's runners, so the default is OCF (Berkeley), which serves the whole tree
-# directly; override with MIRROR_HOST=mirrors.tuna.tsinghua.edu.cn locally if faster.
+# graphical editions need more room than the minimal image
+if [ -z "${ROOTFS_MB:-}" ]; then
+    case "$EDITION" in
+        desktop) ROOTFS_MB=12288 ;;
+        phosh)   ROOTFS_MB=10240 ;;
+        xfce)    ROOTFS_MB=8192 ;;
+        *)       ROOTFS_MB=6144 ;;
+    esac
+fi
+# CI builds the kernel once (job "kernel"): KERNEL_ONLY=1 skips the distribution
+# rootfs and INITRAMFS_ROOTFS points at a tiny rootfs (Alpine minirootfs + e2fsprogs)
+# providing the e2fsck/resize2fs binaries the initramfs needs for the first-boot grow.
+# The distro matrix jobs run ROOTFS_ONLY=1 and build only the rootfs images.
+# mirror used to fetch Alpine tools and distro tarballs.  GitHub runners can reach
+# OCF; override with MIRROR_HOST=mirrors.tuna.tsinghua.edu.cn locally if faster.
 MIRROR_HOST="${MIRROR_HOST:-mirrors.ocf.berkeley.edu}"
-USERDATA_OFF=$((0x304000000))            # 12952010752
+USERDATA_OFF=$((0x304000000))            # 12952010752 (legacy loop0 offset)
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$HERE/out"; SRC="$OUT/src"; WORK="$OUT/work"
@@ -121,18 +140,30 @@ export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
 # invocation and the direct one used to build wmt-init.
 if command -v ccache >/dev/null 2>&1; then
     mkdir -p "$WORK/cctools"
-    for t in gcc cc; do
-        printf '#!/bin/sh\nexec ccache %s%s "$@"\n' "$CROSS_COMPILE" "$t" \
-            > "$WORK/cctools/${CROSS_COMPILE}$t"
-        chmod +x "$WORK/cctools/${CROSS_COMPILE}$t"
-    done
-    export PATH="$WORK/cctools:$PATH"
-    echo "ccache: ${CROSS_COMPILE}{gcc,cc} wrapped via PATH"
+    REAL_GCC="$(command -v "${CROSS_COMPILE}gcc" || true)"
+    REAL_CC="$(command -v "${CROSS_COMPILE}cc" || true)"
+    [ -n "$REAL_CC" ] || REAL_CC="$REAL_GCC"
+    if [ -n "$REAL_GCC" ]; then
+        # Resolve the real compiler BEFORE prepending work/cctools to PATH.
+        # `exec ccache aarch64-linux-gnu-gcc` would otherwise resolve back to
+        # this wrapper via PATH and recurse forever (observed as 99% CPU hang
+        # while compiling wmt-init).
+        for t in gcc cc; do
+            real="$REAL_GCC"; [ "$t" = cc ] && real="$REAL_CC"
+            printf '#!/bin/sh\nexec ccache %s "$@"\n' "$real" \
+                > "$WORK/cctools/${CROSS_COMPILE}$t"
+            chmod +x "$WORK/cctools/${CROSS_COMPILE}$t"
+        done
+        export PATH="$WORK/cctools:$PATH"
+        echo "ccache: ${CROSS_COMPILE}{gcc,cc} -> $REAL_GCC via PATH"
+    else
+        echo "  !! ccache present but ${CROSS_COMPILE}gcc not found; skipping ccache wrapper"
+    fi
 fi
 
-# Some steps (mounting the f2fs image, chroot) need root.  Locally the build usually
-# runs as root; in CI it is invoked under sudo.  If neither, re-exec through sudo so a
-# plain `./build.sh` still works for an unprivileged user.
+# Some steps (chroot, loopdev/losetup) need root.  Locally the build usually runs as
+# root; in CI it is invoked under sudo.  If neither, re-exec through sudo so a plain
+# `./build.sh` still works for an unprivileged user.
 EVERGO_SUDO=""
 if [ "$(id -u)" != "0" ]; then
     if command -v sudo >/dev/null 2>&1; then
@@ -146,14 +177,11 @@ say() { printf '\n\033[1;36m▶ %s\033[0m \033[2m%s\033[0m\n' "$*" "$(date +%H:%
 BUILD_T0=${SECONDS:-0}
 ok()   { printf '  \033[1;32m✔\033[0m %s\n' "$*"; }
 
-say "evergo build · 🐧 ${DISTRO} · ${EDITION} · ${RAM_GIB} GiB · panel ${PANEL%%,*}"
+say "evergo build · 🐧 ${DISTRO} · ${EDITION} · panel ${PANEL%%,*} · $( [ "$ROOTFS_ONLY" = 1 ] && echo rootfs-only || echo "$( [ "$KERNEL_ONLY" = 1 ] && echo kernel-only || echo full )" )"
 warn() { printf '  \033[1;33m▲\033[0m %s\n' "$*"; }
 
 # --------------------------------------------------------------- kernel -----
-if [ -n "$BOOT_IMG" ]; then
-    [ -f "$BOOT_IMG" ] || { echo "  !! BOOT_IMG=$BOOT_IMG does not exist"; exit 1; }
-    say "boot image: reusing $BOOT_IMG (kernel build skipped)"
-else
+if [ "$ROOTFS_ONLY" != 1 ]; then
 say "kernel source"
 if [ -n "$KERNEL_SRC" ] && [ -d "$KERNEL_SRC" ]; then
     L="$KERNEL_SRC"; echo "  reusing $L"
@@ -208,7 +236,7 @@ fi
 # A tree produced by an older build.sh may still carry the old vendored pre-WiFi DTS
 # (the config/port copy is gone from this repository, but an out/src/linux from a
 # previous build was already overwritten).  That tree builds but has no WiFi, so
-# detect it instead of silently shipping a boot.img without WiFi.
+# detect it instead of silently shipping an Image without WiFi.
 for node in 'consys@18002000' 'wifi@18000000' 'btif@1100c000'; do
     if ! grep -q "$node" "$L/arch/arm64/boot/dts/mediatek/mt6833.dtsi" 2>/dev/null; then
         echo "  !! $L/arch/arm64/boot/dts/mediatek/mt6833.dtsi has no $node node"
@@ -236,142 +264,66 @@ if [ -n "$KMAKE" ]; then
 fi
 
 say "apply config"
-# evergo.config is the config proven on hardware: author's options plus
-#   CONFIG_USB_ETH / USB_ETH_RNDIS  (RNDIS gadget, no g_serial)
-#   CONFIG_F2FS_FS* / BLK_DEV_LOOP  (this rootfs)
-#   BACKLIGHT_LM36273 / DRM_PANEL_K16A_VDO (display)
-#   CONFIG_MTK_GEN4M_WIFI=y         (WMT + gen4m WiFi, built in)
-# CONFIG_EXTRA_FIRMWARE/_DIR are rewritten further down, once the DTB and the
-# WiFi blobs have been staged into one directory.
+# evergo.config is the config proven on hardware.  CONFIG_EXTRA_FIRMWARE/_DIR are
+# rewritten further down, once the touch firmware has been staged.  The old
+# CONFIG_MT6833_EVERGO_FORCE_DT embedded-DTB mechanism was removed from the kernel;
+# UEFI now boots out/Image with out/evergo.dtb on the ESP.
 cp "$HERE/config/evergo.config" "$KOUT/.config"
 sed -i "s|^CONFIG_INITRAMFS_SOURCE=.*|CONFIG_INITRAMFS_SOURCE=\"$WORK/initramfs\"|" "$KOUT/.config"
 grep -q '^CONFIG_INITRAMFS_COMPRESSION_GZIP' "$KOUT/.config" || \
     echo 'CONFIG_INITRAMFS_COMPRESSION_GZIP=y' >> "$KOUT/.config"
 
-say "adapt the device tree (RAM $RAM_GIB GiB, panel $PANEL, high-speed USB)"
+say "adapt the device tree (panel $PANEL, desktop bootargs)"
 DTS="$L/arch/arm64/boot/dts/mediatek/mt6833-xiaomi-evergo.dts"
-python3 - "$DTS" "$RAM_GIB" "$PANEL" "$EDITION" <<'PY'
+python3 - "$DTS" "$PANEL" "$EDITION" <<'PY'
 import re, sys
-dts, gib, panel, edition = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+dts, panel, edition = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(dts).read()
 
-# memory: the DTS memory node is a ceiling (8 GiB) now.  setup_arch() reads
-# the DRAM size LK actually trained out of the bootloader tree and trims
-# memblock down to it, so the same image boots on the 4/6/8 GiB units and the
-# RAM_GIB variable no longer changes the DTB.
+# The current kernel DTS already carries the validated hardware setup:
+#   - bootargs (loglevel=4, earlycon=efifb, watchdog_thresh=30, fbcon=nodefer,
+#     cma=256M, cfg80211.ieee80211_regdom=CN, ...)
+#   - maximum-speed = "high-speed" on the USB gadget
+#   - gpu_opp_table with the calibrated 0.78 V / 0.85 V rails
+#   - panel/touch/camera nodes, memory@40000000
+# Do NOT rewrite bootargs or board nodes here; UEFI merges LK memory/reserved-memory
+# and /chosen/evergo,lcm into this external DTB at boot.  The build script only
+# makes the desktop cmdline flag idempotent.
 
-# panel variant: the panel driver reads the module LK actually probed for this
-# unit out of /chosen (evergo_lcm(), honoured while k16a_trust_lk_lcm is set) and
-# prefers it over the compatible string, so the DTS value is only a fallback.
-# PANEL=auto therefore leaves it alone; naming a module is only useful for A/B.
+# panel variant: the panel driver reads the module UEFI/LK probed for this board
+# out of /chosen (evergo_lcm()) and prefers it over the compatible string, so the
+# DTS value is only a fallback.  PANEL=auto leaves it alone; naming a module is
+# only useful for A/B testing.
 if panel not in ("auto", ""):
-    s = re.sub(r'compatible = "k16a_[0-9a_]+[a-z]*_vdo,lcm";', f'compatible = "{panel}";', s, count=1)
+    s, n = re.subn(r'compatible = "k16a_[0-9a_]+[a-z]*_vdo,lcm";',
+                   f'compatible = "{panel}";', s, count=1)
+    if n != 1:
+        raise SystemExit(f"expected 1 panel compatible node, replaced {n}")
 
-# USB: high-speed.  The author pinned full-speed after BABBLE during high-speed
-# enumeration with the configfs composite gadget; the legacy g_ether gadget used
-# here is stable at high speed and measured ~5x faster (0.9 -> 4.5 MB/s over scp).
-s = s.replace('maximum-speed = "full-speed";', 'maximum-speed = "high-speed";', 1)
-
-# GPU: uncalibrated vendor OPP voltages make panfrost fault (JOB_READ_FAULT,
-# translation faults, job timeouts) and the compositor falls back to software
-# rendering, which is why Phosh/GNOME stutter.  The a22x-mainline port (same
-# MT6833) found 0.78125 V core + 0.85 V SRAM clean on every boot, so use that.
-if 'gpu_opp_table' not in s:
-    gpu = """
-&gpu {
-	operating-points-v2 = <&gpu_opp_table>;
-};
-
-&{/} {
-	gpu_opp_table: opp-table-gpu {
-		compatible = "operating-points-v2";
-		opp-shared;
-		opp-390000000 { opp-hz = /bits/ 64 <390000000>; opp-microvolt = <781250>; };
-		opp-467000000 { opp-hz = /bits/ 64 <467000000>; opp-microvolt = <781250>; };
-		opp-545000000 { opp-hz = /bits/ 64 <545000000>; opp-microvolt = <781250>; };
-		opp-622000000 { opp-hz = /bits/ 64 <622000000>; opp-microvolt = <781250>; };
-		opp-700000000 { opp-hz = /bits/ 64 <700000000>; opp-microvolt = <781250>; };
-		opp-790000000 { opp-hz = /bits/ 64 <790000000>; opp-microvolt = <781250>; };
-		opp-880000000 { opp-hz = /bits/ 64 <880000000>; opp-microvolt = <781250>; };
-		opp-955000000 { opp-hz = /bits/ 64 <955000000>; opp-microvolt = <781250>; };
-	};
-};
-
-&mt6359_vsram_md_ldo_reg {
-	regulator-min-microvolt = <850000>;
-	regulator-max-microvolt = <850000>;
-};
-"""
-    s = s.rstrip() + "\n" + gpu + "\n"
-
-# command line: trimmed for speed, and with the watchdog thresholds relaxed.
-# The author's loglevel=8 + ignore_loglevel + drm.debug=0x1e emit ~1.4 MB per boot;
-# with a synchronous console that is minutes of blocked boot.  softlockup_panic=1
-# with watchdog_thresh=5 turns any 5 s stall (initramfs unpack, f2fs recovery) into
-# a panic and a reboot loop, which was observed repeatedly on hardware.
-BOOTARGS = (
-    "earlycon=mtk8250,0x11002000 console=evenring console=ttyS0,921600n8 "
-    "console=tty0 loglevel=4 printk.devkmsg=on mem_sleep_default=s2idle clk_ignore_unused "
-    "pd_ignore_unused regulator_ignore_unused panic=10 "
-    "watchdog_thresh=30 initcall_blacklist=exynos4_pm_init_power_domain "
-    # fbcon=nodefer is required: without it the kernel does not reach userspace on
-    # this panel (the RNDIS gadget never enumerates).  It also means the Tux logo is
-    # drawn before the DSI panel is up and is lost - a cosmetic trade we accept.
-    "fbcon=nodefer cma=256M cfg80211.ieee80211_regdom=CN"
-)
-# The desktop image ships no user account: GDM must run gnome-initial-setup on
-# the first boot so the user configures everything themselves.
+# Desktop ships no user account: GDM must run gnome-initial-setup on first boot.
+# Keep the existing bootargs string intact and only add/remove this one token.
+m = re.search(r'(bootargs = ")([^"]*)(";)', s)
+if not m:
+    raise SystemExit("expected 1 bootargs node")
+bootargs = m.group(2)
+tokens = [t for t in bootargs.split() if t != "gnome.initial-setup=1"]
 if edition == "desktop":
-    BOOTARGS += " gnome.initial-setup=1"
-s, n = re.subn(r'bootargs = "[^"]*";', f'bootargs = "{BOOTARGS}";', s)
-if n != 1:
-    raise SystemExit(f"expected 1 bootargs node, replaced {n}")
+    tokens.append("gnome.initial-setup=1")
+new_bootargs = " ".join(tokens)
+if new_bootargs != bootargs:
+    s = s[:m.start(2)] + new_bootargs + s[m.end(2):]
 
 open(dts, "w").write(s)
-print(f"  memory   -> ceiling 8 GiB (setup_arch trims to the trained size)")
 print(f"  panel    -> {panel}")
-print(f"  usb      -> high-speed")
-print(f"  bootargs -> loglevel=4, watchdog_thresh=30, no softlockup_panic")
+print(f"  bootargs -> edition={edition}")
+print(f"    {new_bootargs}")
 PY
 
-# Nothing is vendored over the kernel tree any more.  The old config/port
-# workaround existed because the pre-WiFi upstream tree lacked three dt-bindings
-# headers and could not build its own DTS; the pinned tree is complete (those three
-# headers are byte-identical to the old vendored copies) and its DTS carries the
-# consys/wifi/btif nodes.  The vendored DTS files were the old pre-WiFi ones, so
-# copying them over this tree would delete exactly the nodes the WLAN driver needs.
-
-# Kernel fixups carried by this repository.  Pinning the upstream commit keeps the
-# build reproducible; these small patches are the delta needed on top of it.
-#
-#   0001-wmt-skip-hif-sdio-init-on-soc.patch
-#       The vendor connectivity init registers an SDIO client driver
-#       ("mtk_sdio_client") a second time on this SoC: sdio_detect_init() already
-#       did it at boot, so do_common_drv_init()'s HIF-SDIO init fails with -EBUSY
-#       and aborts the whole WMT bring-up before /dev/stpwmt exists.  The
-#       integrated CONNSYS uses the AXI (WiFi) and BTIF (BT) host interfaces, so
-#       the SDIO host is not needed on this board.
-if [ -d "$HERE/config/patches" ]; then
-    for p in "$HERE/config/patches/"*.patch; do
-        [ -e "$p" ] || continue
-        name="$(basename "$p")"
-        if patch -p1 -d "$L" --forward --silent < "$p"; then
-            echo "  applied $name"
-        elif patch -p1 -d "$L" --dry-run --reverse --silent < "$p" >/dev/null 2>&1; then
-            echo "  $name already applied"
-        else
-            # The pinned commit is expected to carry the equivalent of these
-            # fixups already.  camera-camsv (bdca761b4) does: its nt36xxx.c
-            # selects the touch blob with of_find_compatible_node() and even
-            # has extra firmware_name_jdi/_tm branches, so 0003 cannot apply
-            # and cannot reverse-apply either -- the context moved on.  That
-            # is "the tree already has this", not "the build is broken", so
-            # warn and continue instead of failing the whole image build.
-            echo "  !! could not apply $name -- assuming the pinned tree already carries it"
-            echo "     (check that this is true if the kernel pin changes)"
-        fi
-    done
-fi
+# Kernel fixups are no longer applied here.  The pinned tree already carries the
+# WMT HIF-SDIO/GEN4M bring-up, the Novatek per-panel touch firmware selection
+# (evergo_lcm/of_find_compatible_node) and the camera stack; the old patches under
+# config/patches were removed when the pin was updated to avoid patch warnings on
+# every build.
 
 say "build dtb + kernel"
 cd "$L"
@@ -383,7 +335,7 @@ for opt in SQUASHFS_XZ SQUASHFS_ZSTD SQUASHFS_LZ4 SQUASHFS_LZO; do
     echo "  CONFIG_$opt=y"
 done
 # The WiFi driver is a bool gated on CFG80211/ARCH_MEDIATEK/OF; make olddefconfig
-# silently drops it if any of those is not set, which would give a boot.img without
+# silently drops it if any of those is not set, which would give an Image without
 # WiFi.  Fail loudly instead of shipping that.
 if ! grep -q '^CONFIG_MTK_GEN4M_WIFI=y' "$KOUT/.config"; then
     echo "  !! CONFIG_MTK_GEN4M_WIFI=y did not survive olddefconfig"
@@ -449,26 +401,20 @@ done
 echo "  camera DTB nodes: s5kjn1/imx355/ov16a1q"
 
 # ------------------------------------------------------------ firmware ------
-# The WMT stack is built into the kernel and fetches these blobs before the rootfs
-# exists, so they are embedded in the Image together with the DTB through
-# CONFIG_EXTRA_FIRMWARE.  kbuild reads all of them from one directory, hence the
-# staging copy under work/.  Names are bare (no subdirectory): that is how the
-# vendor driver requests them from /lib/firmware on the stock firmware.
-say "stage WiFi firmware + dtb for embedding"
+# Only the two Novatek touch firmware blobs are embedded in the Image: touch is
+# needed during early boot before the rootfs is mounted.  WiFi/BT stay in the
+# rootfs /lib/firmware and are loaded by wmt-init/userspace after boot, matching
+# the validated hardware config.  The old build also embedded the WiFi blobs and
+# the DTB; the DTB is now external (ESP /linux/evergo.dtb) and must not be baked in.
+say "stage touch firmware for embedding"
 FW="$WORK/fw"
-FW_FILES="WIFI_RAM_CODE_soc2_2_1a_1.bin WIFI_RAM_CODE_soc2_2_1_1.bin \
-soc2_2_ram_mcu_1a_1_hdr.bin soc2_2_ram_mcu_1_1_hdr.bin \
-soc2_2_ram_wifi_1a_1_hdr.bin soc2_2_ram_wifi_1_1_hdr.bin \
-soc2_2_ram_bt_1a_1_hdr.bin soc2_2_ram_bt_1_1_hdr.bin \
-WMT_SOC.cfg BT_FW.cfg wifi.cfg txpowerctrl.cfg \
-novatek_ts_ct_fw.bin novatek_ts_fw.bin"
+FW_FILES="novatek_ts_ct_fw.bin novatek_ts_fw.bin"
 rm -rf "$FW"; mkdir -p "$FW"
 for f in $FW_FILES; do
     [ -f "$HERE/config/firmware/$f" ] || { echo "  !! missing config/firmware/$f"; exit 1; }
     cp -f "$HERE/config/firmware/$f" "$FW/$f"
 done
-cp -f "$DTB" "$FW/mt6833-xiaomi-evergo.dtb"
-FW_NAMES="$FW_FILES mt6833-xiaomi-evergo.dtb"
+FW_NAMES="$FW_FILES"
 sed -i "s|^CONFIG_EXTRA_FIRMWARE=.*|CONFIG_EXTRA_FIRMWARE=\"$FW_NAMES\"|" "$KOUT/.config"
 grep -q '^CONFIG_EXTRA_FIRMWARE=' "$KOUT/.config" || \
     echo "CONFIG_EXTRA_FIRMWARE=\"$FW_NAMES\"" >> "$KOUT/.config"
@@ -477,13 +423,13 @@ grep -q '^CONFIG_EXTRA_FIRMWARE_DIR=' "$KOUT/.config" || \
     echo "CONFIG_EXTRA_FIRMWARE_DIR=\"$FW\"" >> "$KOUT/.config"
 echo "  $(ls "$FW" | wc -l) files embedded from $FW:"
 ls -l "$FW" | awk 'NR>1{printf "    %-36s %s bytes\n", $9, $5}'
-fi  # BOOT_IMG unset
+fi  # ROOTFS_ONLY != 1
 
 # -------------------------------------------------------------- rootfs ------
 if [ "$KERNEL_ONLY" = 1 ]; then
     [ -d "$INITRAMFS_ROOTFS" ] || {
         echo "  !! KERNEL_ONLY=1 needs INITRAMFS_ROOTFS=<dir with e2fsprogs>"; exit 1; }
-    say "kernel-only build: distribution rootfs + userdata skipped"
+    say "kernel-only build: distribution rootfs skipped"
 else
 say "rootfs: $DISTRO"
 
@@ -509,6 +455,18 @@ echo "  handled by scripts/distro-$DISTRO.sh"
 
 say "rootfs: apply the evergo overlay"
 tar xzf "$HERE/rootfs-overlay.tar.gz" -C "$R" --numeric-owner
+# The overlay tarball still documents the old loop0 layout in fstab.  Replace it with
+# the filesystem label written by mke2fs below; this works for both the dual-boot
+# /dev/sdc60 ubuntu partition and the legacy loop0 fallback.
+cat > "$R/etc/fstab" <<'FSTAB'
+# Root filesystem: ext4 labelled "evergo", on the dedicated ubuntu partition
+# (dual-boot) or the legacy loop0 fallback.  The initramfs mounts it first.
+LABEL=evergo  /      ext4  defaults,noatime  0 1
+proc          /proc  proc  defaults          0 0
+sysfs         /sys   sysfs defaults          0 0
+devtmpfs      /dev   devtmpfs defaults       0 0
+FSTAB
+chmod 644 "$R/etc/fstab"
 # snapd must be usable, not masked like in the container-friendly base image
 if [ -e "$R/usr/lib/systemd/system/snapd.service" ]; then
     if [ "$(readlink -f "$R/etc/systemd/system/snapd.service" 2>/dev/null)" = "/dev/null" ]; then
@@ -563,8 +521,8 @@ esac
 # The CONN subsystem needs the vendor's wmt_loader/wmt_launcher ioctl sequence
 # before the WLAN core can be powered on; evergo-wmt.service runs it through
 # /usr/sbin/wmt-init (a static aarch64 binary, so it works on every distro).  The
-# ROM-patch launcher reads the soc2_2_ram_*_hdr.bin headers from /lib/firmware, so
-# the same blobs that are embedded in the Image are also installed into the rootfs.
+# ROM-patch launcher reads the soc2_2_ram_*_hdr.bin headers from /lib/firmware.
+# WiFi/BT blobs are installed into the rootfs (not embedded in the Image).
 say "rootfs: WiFi firmware + WMT bring-up helper"
 mkdir -p "$R/lib/firmware" "$R/usr/sbin"
 cp -f "$HERE/config/firmware/"* "$R/lib/firmware/"
@@ -624,9 +582,10 @@ say "rootfs: distro post-processing"
 
 # Services that try to reach the internet (or the cloud) during the first boot and can
 # hold up the boot for minutes on a phone whose only uplink is an RNDIS cable.  Masking
-# them is cheap and they are useless here.
+# them is cheap and they are useless here.  snapd is deliberately NOT masked: the
+# distro scripts preinstall and enable it so `snap install` works on first boot.
 for u in ubuntu-advantage.service ua-reboot-cmds.service ua-timer.timer \
-         apport.service whoopsie.service snapd.service snapd.socket \
+         apport.service whoopsie.service \
          unattended-upgrades.service apt-daily.service apt-daily-upgrade.service \
          cloud-init.service cloud-init-local.service cloud-config.service cloud-final.service \
          systemd-networkd-wait-online.service; do
@@ -814,17 +773,18 @@ if [ -e "$R/etc/systemd/system/timers.target.wants/fstrim.timer" ] && \
 else
     echo "  !! fstrim.timer is not enabled (no periodic trim)"
 fi
-if grep -q '^[^#].*[[:space:]]/[[:space:]]*ext4[[:space:]].*noatime' "$R/etc/fstab" 2>/dev/null; then
-    echo "  / mounted with noatime (fstab)"
+if grep -q '^LABEL=evergo[[:space:]]\+/[[:space:]]\+ext4[[:space:]].*noatime' "$R/etc/fstab" 2>/dev/null; then
+    echo "  / mounted with noatime (fstab: LABEL=evergo)"
 else
-    echo "  !! /etc/fstab root entry has no noatime option"
+    echo "  !! /etc/fstab root entry is not LABEL=evergo ext4 with noatime"
+    exit 1
 fi
 
 sync
 
-say "userdata image (ext4)"
+say "rootfs image (ext4)"
 # ext4 rather than f2fs: the filesystem has to grow from the shipped size to the whole
-# eMMC user area on first boot, and f2fs's offline resize (resize.f2fs) never returns on
+# partition on first boot, and f2fs's offline resize (resize.f2fs) never returns on
 # this handset.  mke2fs -d populates the image from the directory in one step.
 ROOTIMG="$WORK/rootfs.ext4"
 rm -f "$ROOTIMG"
@@ -834,21 +794,17 @@ echo "  inodes: $(dumpe2fs -h "$ROOTIMG" 2>/dev/null | awk -F: '/Inode count/{gs
 echo "  blocks: $(dumpe2fs -h "$ROOTIMG" 2>/dev/null | awk -F: '/Block count/{gsub(/ /,"",$2); print $2}')"
 e2fsck -fp "$ROOTIMG" >/dev/null 2>&1 || true
 
-say "userdata images"
-cp -f "$ROOTIMG" "$OUT/userdata.img"
-gzip -9 -c "$ROOTIMG" > "$OUT/userdata.img.gz"
-img2simg "$ROOTIMG" "$OUT/userdata.simg" 2>/dev/null && echo "  sparse image ok"
-ls -l "$OUT"/userdata.* | awk '{printf "  %-24s %s bytes\n", $9, $5}'
+say "rootfs images"
+cp -f "$ROOTIMG" "$OUT/rootfs.img"
+gzip -9 -c "$ROOTIMG" > "$OUT/rootfs.img.gz"
+img2simg "$ROOTIMG" "$OUT/rootfs.simg" 2>/dev/null && echo "  sparse image ok"
+ls -l "$OUT"/rootfs.* | awk '{printf "  %-24s %s bytes\n", $9, $5}'
 
 fi  # KERNEL_ONLY
 
 # ------------------------------------------------------------- initramfs ----
-if [ -n "$BOOT_IMG" ]; then
-    say "boot.img: copying the prebuilt image"
-    cp -f "$BOOT_IMG" "$OUT/boot.img"
-    ls -l "$OUT/boot.img"
-else
-say "initramfs (mount userdata, switch_root)"
+if [ "$ROOTFS_ONLY" != 1 ]; then
+say "initramfs (mount rootfs, switch_root)"
 IR="$WORK/initramfs"
 rm -rf "$IR"; mkdir -p "$IR"/{bin,dev,proc,sys,tmp,run,newroot,usr/lib}
 # Arch has /lib as a symlink to usr/lib and the ELF interpreter asks for
@@ -887,7 +843,7 @@ if [ "$(id -u)" = 0 ]; then
     mknod "$IR/dev/console" c 5 1 && chmod 600 "$IR/dev/console"
     mknod "$IR/dev/null"    c 1 3 && chmod 666 "$IR/dev/null"
 fi
-# The first boot grows the filesystem to the whole eMMC user area, which needs e2fsck
+# The first boot grows the filesystem to its partition, which needs e2fsck
 # and resize2fs inside the initramfs together with their library closure.
 IR_SRC="${INITRAMFS_ROOTFS:-$R}"
 for tool in /usr/sbin/e2fsck /sbin/e2fsck /usr/sbin/resize2fs /sbin/resize2fs; do
@@ -912,19 +868,26 @@ chmod 644 "$IR/gadget-setup.sh"
 
 cat > "$IR/init" <<'INIT'
 #!/bin/sh
-# Mount the distribution root filesystem from the eMMC user area, grow it to the whole user area
-# on the first boot, and hand over.
+# Mount the distribution root filesystem, grow it to its partition on the first
+# boot, and hand over to systemd.
 #
-#   eMMC user area : /dev/sdc (no partition nodes - the GPT is wiped)
-#   userdata start : 0x304000000 = 12,952,010,752 bytes = 12352 MiB
-#   filesystem     : ext4, via a loop with an explicit offset; the loop spans the rest of
-#                    the disk (~107 GiB) and the fs is grown to it once, with resize2fs.
+# Root device selection, in order:
+#   1. root= from /proc/cmdline, if it names an existing block device
+#   2. dedicated dual-boot GPT partition /dev/sdc60 (PARTLABEL=ubuntu) or
+#      /dev/sda60 /dev/sdb60 /dev/sdd60
+#   3. legacy single-system fallback: loop0 over /dev/sdc at offset 0x304000000
+#      (12,952,010,752 bytes) - the filesystem spans the rest of the disk
 #
-# f2fs was tried first and abandoned: resize.f2fs never returns on this handset (three
-# attempts, with -F, stdin on /dev/null and discard disabled), and ext4's resize2fs is
-# what postmarketOS and the raphael-uboot project use for the same job.
+# Optional cmdline hook: evergo.shrink=<size> runs `e2fsck -fy` +
+# `resize2fs <rootdev> <size>` before the normal mount.  This is used when an
+# existing single-system install has to be shrunk to make room for a new GPT
+# partition layout (see docs/DUAL-BOOT.md).
 #
-# seconds, so a hang can still be read back after rebooting into a working system.
+# f2fs was tried first and abandoned: resize.f2fs never returns on this handset
+# (three attempts, with -F, stdin on /dev/null and discard disabled), and
+# ext4's resize2fs is what postmarketOS and the raphael-uboot project use for
+# the same job.  The rootfs image is labelled "evergo" (see /etc/fstab); the
+# initramfs mounts it explicitly with noatime from the very first mount.
 UD_OFF=$((0x304000000))
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -998,29 +961,64 @@ fi
 
 # mirror the log continuously, so a hang still leaves a readable trace
 
+ROOTDEV=""
+SHRINK=""
+for arg in $(cat /proc/cmdline 2>/dev/null); do
+    case "$arg" in
+        root=*) ROOTDEV="${arg#root=}" ;;
+        evergo.shrink=*) SHRINK="${arg#evergo.shrink=}" ;;
+    esac
+done
+case "$ROOTDEV" in
+    /dev/*) [ -b "$ROOTDEV" ] || ROOTDEV="" ;;
+    *) ROOTDEV="" ;;
+esac
+
 i=0; while [ $i -lt 60 ]; do [ -b /dev/sdc ] && break; delay 1; i=$((i+1)); done
-if [ -b /dev/sdc ]; then
-    log "sdc=$(blockdev --getsize64 /dev/sdc 2>/dev/null)"
+if [ -z "$ROOTDEV" ]; then
+    for cand in /dev/sdc60 /dev/sda60 /dev/sdb60 /dev/sdd60 /dev/disk/by-partlabel/ubuntu; do
+        if [ -b "$cand" ]; then ROOTDEV="$cand"; break; fi
+    done
+fi
+if [ -z "$ROOTDEV" ] && [ -b /dev/sdc ]; then
     losetup -o "$UD_OFF" /dev/loop0 /dev/sdc 2>/dev/null
-    log "loop0=$(blockdev --getsize64 /dev/loop0 2>/dev/null)"
+    [ -b /dev/loop0 ] && ROOTDEV=/dev/loop0
+fi
+
+if [ -b "$ROOTDEV" ]; then
+    log "rootdev=$ROOTDEV size=$(blockdev --getsize64 "$ROOTDEV" 2>/dev/null)"
+    if [ -n "$SHRINK" ]; then
+        log "shrink hook: resize2fs $ROOTDEV $SHRINK"
+        if [ -x /usr/sbin/e2fsck ] && [ -x /usr/sbin/resize2fs ]; then
+            /usr/sbin/e2fsck -fy "$ROOTDEV" >> /tmp/grow.log 2>&1
+            log "shrink e2fsck rc=$?"
+            if /usr/sbin/resize2fs "$ROOTDEV" "$SHRINK" >> /tmp/grow.log 2>&1; then
+                log "shrink resize2fs ok"
+            else
+                log "shrink resize2fs FAILED rc=$?"
+            fi
+        else
+            log "shrink skipped: e2fsck/resize2fs missing"
+        fi
+    fi
 
     # noatime from the very first mount: the rootfs is on eMMC and every atime
     # update is a metadata write.  /etc/fstab also says noatime (systemd-remount-fs
     # re-applies it once userspace is up); this closes the window before that.
-    mount -t ext4 -o rw,noatime /dev/loop0 /newroot 2>/dev/null
+    mount -t ext4 -o rw,noatime "$ROOTDEV" /newroot 2>/dev/null
     MRC=$?
     log "mount rc=$MRC"
     if [ "$MRC" = "0" ] && [ ! -e /newroot/.evergo-grown ]; then
-        log "growing to $(blockdev --getsize64 /dev/loop0 2>/dev/null) bytes"
+        log "growing to $(blockdev --getsize64 "$ROOTDEV" 2>/dev/null) bytes"
         umount /newroot 2>/dev/null
         GREW=0
         if [ -x /usr/sbin/resize2fs ]; then
             # -p is preen mode: never prompts, which matters because there is no tty
             if [ -x /usr/sbin/e2fsck ]; then
-                /usr/sbin/e2fsck -fp /dev/loop0 >> /tmp/grow.log 2>&1
+                /usr/sbin/e2fsck -fp "$ROOTDEV" >> /tmp/grow.log 2>&1
                 log "e2fsck rc=$?"
             fi
-            if /usr/sbin/resize2fs /dev/loop0 >> /tmp/grow.log 2>&1; then
+            if /usr/sbin/resize2fs "$ROOTDEV" >> /tmp/grow.log 2>&1; then
                 log "resize2fs ok"
                 GREW=1
             else
@@ -1030,7 +1028,7 @@ if [ -b /dev/sdc ]; then
         else
             log "resize2fs missing"
         fi
-        mount -t ext4 -o rw,noatime /dev/loop0 /newroot 2>/dev/null
+        mount -t ext4 -o rw,noatime "$ROOTDEV" /newroot 2>/dev/null
         log "remount rc=$?"
         if [ "$GREW" = 1 ]; then
             touch /newroot/.evergo-grown 2>/dev/null
@@ -1043,7 +1041,7 @@ if [ -b /dev/sdc ]; then
         log "already grown"
     fi
 else
-    log "no /dev/sdc"
+    log "no root device (checked root=, sd?60, legacy loop0)"
 fi
 # Bluetooth BD address: the BT stack reads /lib/firmware/mediatek/mt6833/BT_Addr
 # (six bytes, most significant first) and falls back to HCI_QUIRK_INVALID_BDADDR
@@ -1124,52 +1122,52 @@ echo "  initramfs libs: $(ls "$IR/usr/lib" 2>/dev/null | wc -l) in usr/lib, $(ls
 
 say "build kernel with the initramfs"
 cd "$L"
-make -s $KMAKE -j"$(nproc)" Image
-rm -f "$KOUT"/usr/initramfs_data.cpio "$KOUT"/usr/initramfs_data.o "$KOUT"/usr/initramfs_inc_data "$KOUT"/usr/.initramfs_data.cpio.d
+# Drop the generated initramfs data so kbuild re-embeds the freshly generated tree.
+rm -f "$KOUT"/usr/initramfs_data.cpio "$KOUT"/usr/initramfs_data.o \
+      "$KOUT"/usr/initramfs_inc_data "$KOUT"/usr/.initramfs_data.cpio.d
 make -s $KMAKE -j"$(nproc)" Image
 IMG="$KOUT/arch/arm64/boot/Image"
 [ -f "$IMG" ] || { echo "kernel build failed: $IMG missing"; exit 1; }
 ls -l "$IMG"
 
-# ---------------------------------------------------------------- pack ------
-say "boot.img"
-# the bootloader expects gzip(kernel) followed by the vendor DTB
-gzip -9 -n -c "$IMG" > "$WORK/image.gz"
-cat "$WORK/image.gz" "$HERE/config/vendor_dtb.bin" > "$WORK/kernel.bin"
-printf '' | gzip -9 > "$WORK/empty-ramdisk.gz"
-CMDLINE='bootopt=64S3,32N2,64N2 androidboot.selinux=enforcing buildvariant=user'
+say "stage UEFI kernel artifacts"
+install -m 0644 "$IMG" "$OUT/Image"
+install -m 0644 "$DTB" "$OUT/evergo.dtb"
+mkdir -p "$OUT/esp/linux"
+install -m 0644 "$OUT/Image" "$OUT/esp/linux/Image"
+install -m 0644 "$OUT/evergo.dtb" "$OUT/esp/linux/evergo.dtb"
+ls -l "$OUT/Image" "$OUT/evergo.dtb" "$OUT/esp/linux/Image" "$OUT/esp/linux/evergo.dtb"
 
-python3 "$HERE/scripts/mkbootimg.py" \
-    --kernel "$WORK/kernel.bin" \
-    --ramdisk "$WORK/empty-ramdisk.gz" \
-    --dtb "$HERE/config/dt_table_stock.bin" \
-    --pagesize 2048 --header-version 2 --os-version 0x1800017c \
-    --cmdline "$CMDLINE" \
-    --base 0x40000000 --kernel-offset 0x80000 \
-    --ramdisk-offset 0x11100000 --tags-offset 0x7c80000 \
-    --output "$WORK/boot-nofooter.img"
-
-# The AVB footer stays.  It looks like dead weight on an unlocked bootloader, but this
-# LK refuses to jump to the kernel without it and simply sits on the Redmi logo.
-python3 "$HERE/scripts/avb.py" --image "$WORK/boot-nofooter.img" \
-    --footer-template "$HERE/config/avb_footer.bin" \
-    --vbmeta-template "$HERE/config/avb_vbmeta.bin" \
-    --output "$OUT/boot.img"
-
-fi  # BOOT_IMG unset
+fi  # ROOTFS_ONLY != 1
 
 say "artifacts"
-ls -l "$OUT"/*.img "$OUT"/*.img.gz "$OUT"/*.simg 2>/dev/null | awk '{printf "  %-28s %s bytes\n", $9, $5}' || true
+ls -l "$OUT/Image" "$OUT/evergo.dtb" "$OUT"/rootfs.img "$OUT"/rootfs.img.gz "$OUT"/rootfs.simg 2>/dev/null \
+    | awk '{printf "  %-28s %s bytes\n", $9, $5}' || true
 cat > "$OUT/SHA256SUMS" <<'EOF'
 EOF
-( cd "$OUT" && sha256sum boot.img userdata.img.gz userdata.simg 2>/dev/null >> SHA256SUMS || true )
+( cd "$OUT" && sha256sum Image evergo.dtb rootfs.img rootfs.img.gz rootfs.simg 2>/dev/null >> SHA256SUMS || true )
 cat "$OUT/SHA256SUMS"
 
-say "flash"
+say "next steps"
+if [ -f "$OUT/Image" ] || [ -f "$OUT/evergo.dtb" ]; then
+    cat <<'MSG'
+  UEFI boot: copy out/esp/linux/Image and out/esp/linux/evergo.dtb to the ESP:
+      mount /dev/sdc61 /mnt/esp      # FAT32 ESP, PARTLABEL=esp
+      cp out/esp/linux/* /mnt/esp/linux/
+      umount /mnt/esp
+  The UEFI boot_b image is built separately from evergo-uefi-port; see
+  docs/DUAL-BOOT.md for the full partition, ESP and Android/Linux slot setup.
+MSG
+fi
+if [ -f "$OUT/rootfs.simg" ] || [ -f "$OUT/rootfs.img.gz" ]; then
+    cat <<'MSG'
+  Rootfs: write to the dedicated ubuntu GPT partition (/dev/sdc60 in dual-boot)
+  via TWRP/adb/SSH dd, or convert/serve as needed; see docs/DUAL-BOOT.md.
+  First boot mounts the rootfs automatically (initramfs prefers /dev/sdc60,
+  falls back to loop0 on legacy single-system installs) and grows it.
+MSG
+fi
 cat <<'MSG'
-  fastboot flash boot_b      boot.img
-  fastboot -S 200M flash userdata userdata.simg      # or: gunzip -c userdata.img.gz | ...
-  fastboot reboot
 
   On first boot the phone comes up as a DHCP client on usb0 (router mode) and also
   holds 169.254.42.1/16, so a directly attached PC can reach it without any
@@ -1179,7 +1177,7 @@ MSG
 
 say "done"
 printf '  🎉 build finished in %ss\n' "$((SECONDS-BUILD_T0))"
-for f in "$OUT"/boot.img "$OUT"/userdata.simg; do
+for f in "$OUT/Image" "$OUT/evergo.dtb" "$OUT/rootfs.simg"; do
     [ -f "$f" ] && printf '  📦 %-24s %s bytes\n' "$(basename "$f")" "$(stat -c%s "$f")"
 done
 printf '  💾 %s\n' "$OUT"

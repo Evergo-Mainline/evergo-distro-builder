@@ -1,6 +1,7 @@
 # 🛠️ 构建指南
 
-> 只关心刷机？看 [刷机教程](TUTORIAL.md)。只想用？看 [README](../README.md)。
+> 只关心部署与刷机？看 [Android + Linux 双系统](DUAL-BOOT.md) 与 [刷机教程](TUTORIAL.md)。
+> 只想用？看 [README](../README.md)。
 
 ## 目录
 
@@ -14,59 +15,77 @@
 - [initramfs](#initramfs)
 - [分区与偏移](#分区与偏移)
 - [发版](#发版)
+- [相机用户态集成（CAMERA_USERLAND）](#相机用户态集成camera_userland)
+- [桌面版与中文](#桌面版与中文)
+- [启动脚本与面板](#启动脚本与面板)
 
 ---
 
 ## 架构概览
 
+当前启动链是 **UEFI + ESP + 外部 DTB**（由 `evergo-uefi-port` 提供 `boot_b` 预启动镜像），
+本仓库只负责构建内核产物和发行版 rootfs：
+
 ```
 build.sh
-  ├─ 1. 内核      scripts/ → 内核源码 + 设备树补丁 + DTB
-  ├─ 2. 根文件系统  scripts/distro-<name>.sh  → 一个普通目录
-  ├─ 3. initramfs  内联 heredoc              → 4.7 MB busybox
-  ├─ 4. 镜像      mke2fs -d                  → 6 GiB ext4
-  └─ 5. 打包      scripts/mkbootimg.py + avb.py → boot.img
+  ├─ 1. 内核      pinned linux_evergo → config/evergo.config → olddefconfig 断言
+  │               → DTS 最小适配（panel 回退 / desktop bootargs）→ dtbs
+  ├─ 2. 固件      仅内嵌两块 Novatek 触摸固件（WiFi/BT 固件留给 rootfs）
+  ├─ 3. initramfs 内联 busybox + e2fsck/resize2fs → 内嵌进 Image
+  ├─ 4. rootfs    scripts/distro-<name>.sh → overlay → (Ubuntu desktop 相机用户态)
+  │               → mke2fs -d → rootfs.img / .img.gz / .simg
+  └─ 5. 产物      out/Image + out/evergo.dtb (+ out/esp/linux/ 拷贝目录)
 ```
 
-**关键设计**：根文件系统先做成**普通目录**，最后才 `mke2fs -d` 写进镜像。这样构建过程**不需要 loop 设备、不需要 root 挂载**，CI 上也能跑。
+**关键设计**：
+
+- 根文件系统先做成普通目录，最后才 `mke2fs -d` 写入镜像，不需要 loop 挂载；
+- 内核 `Image` 与发行版无关：initramfs 是自包含的 busybox，只额外带 `e2fsck`/`resize2fs`；
+- UEFI 启动时把 LK 提供的实际内存大小、`/reserved-memory` 和 `/chosen/evergo,lcm` 面板信息
+  合并进外部 `evergo.dtb`，所以没有 6/8 GiB 内存变体，也无需为面板单独编内核。
+
+旧的传统 LK 单系统构建路径（`boot.img`/`userdata`/AVB/vendor DTB/`config/patches`）已退役并从本仓库移除；
+历史镜像仍可在旧 Release 中找到。
 
 ---
 
 ## GitHub Actions 构建
 
-Fork 仓库 → **Actions** → 「build evergo images」→ **Run workflow**
+Fork 仓库 → **Actions** → 「build evergo images」→ **Run workflow**。
 
 | 参数 | 可选值 | 说明 |
 |:---|:---|:---|
 | `distro` | `arch` / `debian` / `ubuntu` / `fedora` / `all` | 构建哪些发行版 |
-| `ram_gib` | `6` / `8` / `all` | 内存变体 |
-| `panel` | `k16a_36_02_0a_vdo,lcm`（天马）/ `k16a_42_02_0b_vdo,lcm`（华星） | 屏幕型号 |
-| `edition` | `minimal` / `desktop` / `xfce` / `phosh` / `both` / `all` | `desktop`=完整 `ubuntu-desktop`（GNOME 全套应用，Snap 可用），`xfce`=轻量 XFCE，`phosh`=**手机专用触控桌面**，`both`=minimal+desktop，`all`=全建 |
-| `rootfs_mb` | 默认 `6144`（desktop 固定 12288） | 根文件系统初始大小 |
+| `edition` | `minimal` / `desktop` / `xfce` / `phosh` / `both` / `all` | 图形界面目前仅 Ubuntu；`both`=minimal+desktop |
+| `panel` | `auto` 或 `k16a_36_02_0a_vdo,lcm`（Tianma）/ `k16a_42_02_0b_vdo,lcm`（CSOT） | 仅作为 DTS 回退值；UEFI 会自动识别实际面板 |
+| `rootfs_mb` | 默认 `6144` | `minimal` 的 rootfs 初始大小；其他 edition 使用 build.sh 默认值（xfce 8192 / phosh 10240 / desktop 12288） |
 
-**桌面版（desktop）**：完整的 `apt install ubuntu-desktop`（保留 recommends，含 GNOME 全套应用：Nautilus、终端、设置中心、LibreOffice 等）+ 中文语言包、字体和 `ibus-libpinyin`。构建时用 apt pin 排除 snap 版 `firefox`/`thunderbird`（chroot 里 snapd 无法工作），镜像本身支持 snap。
-
-**轻量版（xfce）**：XFCE + LightDM 自动登录，不需要 GNOME，内存和磁盘占用都小；适合内存不稳定的机器。
-**桌面镜像不预建用户**：首次开机 GDM 会启动 GNOME Initial Setup，由用户自行设置语言/账号/密码。
-桌面 rootfs 约 12 GiB，
-**userdata 稀疏镜像超过 2 GiB，因此只上传到 workflow artifacts，不进 Release**（Release 只放
-`boot-*.img` 和小于 2 GiB 的 userdata）。所有版本都带中文字体和 `zh_CN.UTF-8` locale。
-
-**内核只按内存变体编译，不再每个发行版编译一次，而且 boot job 不再构建任何发行版 rootfs**：
+### 流水线结构
 
 ```
-plan ──┬─ boot / 6 GiB   （编译内核 + initramfs + arch rootfs → boot-6gib.img）
-       └─ boot / 8 GiB   （同上，DTB/Image 与 6 GiB 不同，所以必须分开编）
-
-       └─ distro / {arch,debian,ubuntu,fedora} × {6,8} GiB
-            下载对应 boot-<ram>gib.img，只构建自己的 rootfs + userdata
-            （build.sh 加 BOOT_IMG=... 直接复用预编译 boot.img，完全不编译内核）
+plan（静态校验 + 生成 distro/edition 矩阵）
+  ├─ kernel  （KERNEL_ONLY=1 + Alpine minirootfs 提供 e2fsck/resize2fs）
+  │            → out/Image + out/evergo.dtb → artifact evergo-kernel
+  └─ rootfs  （矩阵：各发行版/edition，ROOTFS_ONLY=1，不编译内核）
+               → rootfs-<distro>[-<edition>].simg/.img.gz
+               → artifact evergo-rootfs-<distro>[-<edition>]
+release（单 job，下载全部 evergo-* artifacts）
+  → 过滤 >2 GiB 的单个文件（保留在 workflow artifacts）
+  → 生成 SHA256SUMS，统一发布 tag build-<run_number>
 ```
 
-- 内核编译次数：从「8 次」降到「2 次」；distro job 只跑 rootfs（每个约 5–8 分钟，arch 也是普通 distro job，不再在 boot job 里构建）。
-- boot job 用 `KERNEL_ONLY=1` + `INITRAMFS_ROOTFS=<Alpine minirootfs>`：initramfs 只需要 busybox（静态下载）和 e2fsck/resize2fs（Alpine 的 e2fsprogs 包），不需要任何发行版 rootfs。
-- 内核 Image 与发行版无关：initramfs（busybox + e2fsprogs）是自包含的，所以同一个 boot.img 在 arch/debian/ubuntu/fedora 上都能用。
-- 产物自动发布到 Releases，命名 `boot-<distro>-<ram>gib.img` / `userdata-<distro>-<ram>gib.simg`。
+要点：
+
+- `kernel` job 只编译一次内核；`KERNEL_ONLY=1` 跳过发行版 rootfs，`INITRAMFS_ROOTFS` 指向
+  Alpine minirootfs（chroot 内安装 `e2fsprogs e2fsprogs-extra`），initramfs 从中收集
+  `e2fsck`/`resize2fs`。
+- `rootfs` job 用 `ROOTFS_ONLY=1` 独立构建，不依赖 `kernel` job，也不再按 RAM 变体重复构建。
+  Ubuntu desktop job 由 `CAMERA_USERLAND=auto` 自动触发相机用户态（libcamera 0.8 + PipeWire SPA +
+  Snapshot helper）构建。
+- GitHub Release 单 asset 上限 2 GiB：桌面 rootfs 的稀疏/压缩镜像通常超限，因此只上传到
+  workflow artifacts（保留 14 天）并在 Release 阶段打印 `::warning::`；`Image`、`evergo.dtb`
+  和较小的 rootfs 始终进入 Release。
+- `plan` job 会先做脚本静态检查：`bash -n build.sh scripts/*.sh` 和 `python3 -m py_compile scripts/*.py`。
 
 ### 清理老 release
 
@@ -95,47 +114,60 @@ GITHUB_TOKEN=ghp_xxx ./scripts/cleanup-releases.py --keep 5 --yes
 ### 依赖
 
 ```bash
-# Ubuntu / Debian 主机
+# Ubuntu / Debian 主机（与 CI 基本一致）
 sudo apt install -y \
-    gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+    build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
     ccache bc bison flex libssl-dev libelf-dev libncurses-dev \
-    cpio gzip xz-utils zstd python3 device-tree-compiler \
-    e2fsprogs qemu-user-static android-sdk-libsparse-utils \
-    mmdebstrap debootstrap dnf rpm
+    cpio gzip xz-utils zstd bzip2 unzip file python3 device-tree-compiler \
+    ca-certificates curl debootstrap e2fsprogs qemu-user-static \
+    android-sdk-libsparse-utils
 ```
+
+构建需要 **root**（chroot / loop 等步骤；脚本会在非 root 时自动尝试 `sudo -E` 重新执行），
+且工作目录应位于原生 Linux 文件系统（`/mnt/*` 等 Windows 挂载不支持 `fchmod`，apt/dpkg 会失败）。
 
 ### 跑
 
 ```bash
 git clone https://github.com/Evergo-Mainline/evergo-distro-builder.git
-cd redmi_note115G_pmos
+cd evergo-distro-builder
 
-sudo DISTRO=debian RAM_GIB=6 ./build.sh
+# 完整构建（内核 + DTB + rootfs）
+sudo DISTRO=debian EDITION=minimal ./build.sh
+
+# 只构建 UEFI 内核产物（需要含 e2fsprogs 的 rootfs 树）
+sudo KERNEL_ONLY=1 INITRAMFS_ROOTFS=$PWD/rootfs-alpine ./build.sh
+
+# 只构建 rootfs（CI rootfs job 的方式）
+sudo ROOTFS_ONLY=1 DISTRO=ubuntu EDITION=desktop ./build.sh
 ```
-
-> ⚠️ **必须 root**（chroot 用），且**目标目录必须在原生 ext4 上** —— `/mnt/*` 这类 Windows 挂载不支持 `fchmod`，apt/dpkg 会全挂。
 
 ### 产物
 
 ```
-out/boot.img           引导镜像（约 128 MB，含 AVB footer）
-out/userdata.img       6 GiB ext4 根文件系统
-out/userdata.img.gz    压缩版
-out/userdata.simg      稀疏版（fastboot 直接刷这个）
-out/SHA256SUMS
+out/Image               arm64 EFI-stub 内核（内嵌 initramfs）→ ESP /linux/Image
+out/evergo.dtb          外部设备树 → ESP /linux/evergo.dtb
+out/esp/linux/          上述两份文件的 ESP 拷贝目录
+out/rootfs.img          ext4 rootfs（LABEL=evergo），默认 6/8/10/12 GiB
+out/rootfs.img.gz       gzip 原始镜像（用于 dd/传输）
+out/rootfs.simg         Android sparse 镜像（写入 ubuntu 分区用）
+out/SHA256SUMS          产物校验和（存在的文件）
 ```
+
+`evergo-uefi-port` 的 `boot-uefi-v*.img` 不在本仓库构建；部署与槽切换见
+[Android + Linux 双系统](DUAL-BOOT.md)。
 
 ### 复用已下载的东西
 
 ```bash
-# 复用内核源码树，省一次 clone + 全量编译
+# 复用内核源码树，省一次 clone（内核必须与 KERNEL_COMMIT 兼容；旧 pre-WiFi 树会被检测）
 KERNEL_SRC=/root/linux-evergo ./build.sh
 
 # 复用 Arch tarball
 ARCH_TARBALL=/path/ArchLinuxARM-aarch64-latest.tar.gz ./build.sh
 
-# 只构建 rootfs，复用已经编好的 boot.img（CI 的 distro job 就是这么干的）
-BOOT_IMG=out-boot/boot-6gib.img DISTRO=debian RAM_GIB=6 ./build.sh
+# 复用 Debian rootfs tarball（如果本地已有）
+DEBIAN_ROOTFS_TARBALL=/path/debian-trixie-arm64.tar.xz ./build.sh
 ```
 
 ---
@@ -146,27 +178,18 @@ BOOT_IMG=out-boot/boot-6gib.img DISTRO=debian RAM_GIB=6 ./build.sh
 
 | 发行版 | 源文件 | 来源 |
 |:---|:---|:---|
-| Arch | `ArchLinuxARM-aarch64-latest.tar.gz` | archlinuxarm.org / 清华 |
+| Arch | `ArchLinuxARM-aarch64-latest.tar.gz` | archlinuxarm.org / 清华 / OCF |
 | Debian | debootstrap 生成的 rootfs（`main`，minbase） | 清华 Debian 镜像 |
 | Ubuntu | `ubuntu-base-26.04-base-arm64.tar.gz` | cdimage.ubuntu.com / 清华 |
 | Fedora | `Fedora-WSL-Base-44-*.aarch64.wsl`（plain tar） | 清华 / USTC |
 
-**为什么 Debian 用 debootstrap**
+**为什么 Debian 用 debootstrap**：Debian 官方没有 root filesystem tarball；cloud.debian.org 的
+`debian-<suite>-generic*.tar.xz` 是磁盘镜像而非文件树。脚本用 `debootstrap --foreign` +
+qemu-user 二阶段（`--no-check-gpg`，包本身仍由 apt 校验）。也可用
+`DEBIAN_ROOTFS_TARBALL=...` 复用本地 tarball。
 
-Debian 官方**没有** root filesystem tarball：cloud.debian.org 的
-`debian-<suite>-generic*.tar.xz` 是磁盘镜像（解压出来是 `disk.raw`），不是文件树。
-之前那份脚本照着 Ubuntu 的写法下载并解压它，CI 里就报
-`cp: cannot create .../usr/bin/qemu-aarch64-static: No such file or directory`。
-所以 Debian 改回 `debootstrap --foreign` + qemu-user 二阶段；脚本里用
-`--no-check-gpg`，包本身仍由 apt 校验。
-
-想要"解压即得"的话，可以自己先用 debootstrap 生成一份 tarball，放到本地/内网
-用 `DEBIAN_ROOTFS_TARBALL=/path/to/debian-trixie-arm64.tar.xz` 复用（脚本保留了这个环境变量）。
-
-**为什么其他发行版不 bootstrap**
-
-Arch/Ubuntu/Fedora 都有官方 rootfs tarball，解压只要几秒，也不会因为宿主的
-apt 配置、代理、密钥轮换而漂；能直接解压就不从零装 300+ 包。
+**为什么其他发行版不 bootstrap**：Arch/Ubuntu/Fedora 都有官方 rootfs tarball，解压即可，
+不受宿主 apt 配置/代理/密钥轮换影响。
 
 ### 脚本分工
 
@@ -176,71 +199,43 @@ scripts/distro-debian.sh    Debian 专属（debootstrap + qemu 二阶段 + 调 c
 scripts/distro-ubuntu.sh    Ubuntu 专属（下载 + 解压 + 调 common）
 scripts/distro-fedora.sh    Fedora 专属（下载 + 解压 + 调 common）
 scripts/distro-common.sh    debian/ubuntu/fedora 的公共配置
+scripts/camera-userland.sh  Ubuntu desktop 相机用户态（libcamera/PipeWire/Snapshot）构建
+scripts/collect-libs.py     收集 initramfs 中动态工具所需的库
 ```
 
-`distro-common.sh` 干的事（这些是**真正的发行版特定工作**）：
-
-1. **换源** —— 清华镜像 + `Acquire::ForceIPv4`
-2. **全量升级** —— `apt upgrade` + `full-upgrade` / `dnf upgrade`
-3. **装必需包** —— `openssh-server`、`e2fsprogs`、`sudo`、`iproute2`、`wpa_supplicant` / `iw` / `dhcpcd`（Wi-Fi）等
-4. **设密码** —— `echo root:evergo | chpasswd`
-5. **设主机名** —— `evergo`
-6. **mask 掉会卡首启的服务** —— NetworkManager、cloud-init、ubuntu-advantage、apt-daily
-7. **验证** —— sshd / e2fsck / resize2fs / systemd / root 密码哈希，缺一个就 `exit 1`
+`distro-common.sh` 负责换源（清华 + `Acquire::ForceIPv4`）、全量升级、安装基础包、
+设置 root 密码/主机名、mask 首启阻塞服务、校验 `sshd`/`e2fsck`/`resize2fs`/systemd/密码哈希等。
+Debian/Ubuntu 会预装并启用 `snapd` 且确保不被 mask（`build.sh` 也会检查）。
 
 ### 定制层 `rootfs-overlay.tar.gz`
 
 所有发行版共用，`build.sh` 在 distro 脚本之后套上去：
 
 > 相机静态配置不在 overlay 里，而是以可审阅的纯文本放在 `config/camera/`（`/etc/libcamera/configuration.yaml`、
-> udev 规则、Snapshot D-Bus service 覆盖），由 `build.sh` 在所有镜像中复制；完整的相机用户态构建见下文
-> [相机用户态集成](#相机用户态集成camera_userland)。
+> udev 规则、Snapshot D-Bus service 覆盖），由 `build.sh` 在所有镜像中复制。
 
 | 文件 | 作用 |
 |:---|:---|
 | `/usr/local/bin/evergo-mode` | USB 网络模式切换 |
-| `/usr/local/bin/evergo-wifi` | Wi-Fi 站点模式管理（up / scan / connect / status / down） |
+| `/usr/local/bin/evergo-wifi` | Wi-Fi 站点模式管理 |
 | `/usr/local/bin/evergo-info` | 系统概览 |
 | `/usr/local/bin/evergo-first-login` | 首次登录向导 |
-| `/etc/evergo/wifi.conf.example` | 开机自动连 Wi-Fi 的配置模板（复制成 `wifi.conf` 才生效） |
+| `/etc/evergo/wifi.conf.example` | 开机自动连 Wi-Fi 的配置模板 |
 | `/etc/profile.d/00-evergo-welcome.sh` | 欢迎界面 + 触发向导 |
 | `/etc/systemd/network/10-usb0.network` | usb0 配置 |
 | `/etc/systemd/system/evergo-watchdog.service` | 喂狗（保持 fd 打开） |
-| `/etc/systemd/system/evergo-wifi.service` | 按 `/etc/evergo/wifi.conf` 自动连 Wi-Fi（文件不存在则不动作） |
-| `/etc/ssh/sshd_config.d/10-bringup.conf` | 只允许密码登录 |
-| `/etc/evergo/fastfetch.jsonc` | 欢迎界面配置 |
+| `/etc/systemd/system/evergo-wifi.service` | 自动连 Wi-Fi |
+| `/etc/systemd/system/evergo-wmt.service` | 运行 `/usr/sbin/wmt-init` 拉起 CONN/Wi-Fi |
+| `/etc/ssh/sshd_config.d/10-bringup.conf` | 仅密码登录（SSH keepalive） |
 
-### 相机用户态集成（`CAMERA_USERLAND`）
-
-相机内核配置/DTB 断言和静态配置由 `build.sh` 负责：内核默认 pin 到 `camera-clean` 三摄提交，`olddefconfig`
-后检查 `MTK_SENINF` / `MTK_CAMSV30` / `MTK_CAMRAW` / 三颗传感器驱动 / `DW9768` / `WL2866D` /
-两个 dma-heap 均为 `=y`，并禁止厂商 ISP6S 与实验性 `VIDEO_MTK_SENINF`。
-
-完整用户态由 `scripts/camera-userland.sh` 在 rootfs chroot 内用 qemu-user 构建安装：
-
-- **`CAMERA_USERLAND=auto`（默认）**：`DISTRO=ubuntu` + `EDITION=desktop` 时自动 `on`，其余发行版/精简版
-  只复制内核配置、udev 规则和静态配置，跳过用户态编译；`on`/`off` 可手动覆盖。
-- **固定源码**：默认按固定 SHA 拉取 `Evergo-Mainline/libcamera`（0.8 `evergo-cam`）、
-  `Evergo-Mainline/pipewire`（`evergo-rotation`）和 `Evergo-Mainline/snapshot-video-scale` 到
-  `out/src/camera/`，可用 `LIBCAMERA_SRC` / `PIPEWIRE_SRC` / `SNAPSHOT_SCALE_SRC` 指向本地工作树。
-- **安装结果**：libcamera 0.8 + `ipa_softisp.so`（含 `.sign`）+ `s5kjn1.yaml` tuning、
-  `libspa-libcamera.so`、`libsnapshot-video-scale.so`、`/etc/libcamera/configuration.yaml`、
-  `/etc/udev/rules.d/70-dma-heap-video.rules` 和 Snapshot D-Bus service 覆盖。
-- **ABI 兼容**：Ubuntu 自带的 `libcamera*.so.0.7.0` 会被换成 0.8 文件，并建立 `libcamera*.so.0.7 ->
-  libcamera*.so.0.8.0` 链接；Evergo 0.8 保留旧 `generateConfiguration(Span<>)` 符号，系统 GStreamer
-  与旧 SPA 消费者可继续加载。
-- **构建环境**：脚本在目标 rootfs 内 `apt-get` 安装 meson/ninja/g++/开发头文件及 PipeWire/GStreamer/Snapshot
-  运行包（需网络），因此宿主只需已有的 `qemu-user-static` 和 chroot 权限；临时 qemu、stage 源码和
-  policy-rc.d 会在结束时清理。
-- **配置要点**：`configuration.yaml` 对 `mtk-seninf` 强制 `software_isp: true`，并设置 `mode: gpu`、
-  `threads: 6`（EGL 不可用时自动回退 CPU），所以不再需要单独的 PipeWire GPU drop-in；tuning 路径为
-  `/usr/share/libcamera/ipa/softisp/s5kjn1.yaml`。
+`build.sh` 会在 overlay 解压后把 `/etc/fstab` 重写为 `LABEL=evergo / ext4 defaults,noatime 0 1`，
+因为 mke2fs 以 `-L evergo` 创建 rootfs；这同时适用于双系统 `ubuntu` 分区与旧 loop0 回退路径。
 
 ### 加新发行版
 
 1. 找一个**官方预构建 rootfs tarball**（不是 installer，不是 bootstrap）
-2. 写 `scripts/distro-<name>.sh`：下载 + 解压到 `$1`
-3. 在 `scripts/distro-common.sh` 的 `case` 里加一个分支（换源 / 升级 / 装包 / 设密码）
+2. 写 `scripts/distro-<name>.sh`：下载 + 解压到 `$1` 并调用 `distro-common.sh`
+3. 在 `scripts/distro-common.sh` 的 `case` 里加分支（换源 / 升级 / 装包 / 设密码）
 4. 在 `.github/workflows/build.yml` 的 `plan` job 里加上名字
 5. 在 `build.sh` 的 `case "$DISTRO"` 里处理残留文件差异（如删掉 Arch 的 pacman 配置）
 
@@ -248,239 +243,299 @@ scripts/distro-common.sh    debian/ubuntu/fedora 的公共配置
 
 - `/sbin/init` 或 `/usr/lib/systemd/systemd` 存在
 - `/usr/sbin/sshd`、`/usr/sbin/e2fsck`、`/usr/sbin/resize2fs` 存在
-- root 密码已设、主机名已设
-- 国内源已配置
-- 首启会卡住的联网服务已 mask
+- root 密码/主机名已设；国内源已配置；首启会卡住的服务已 mask（但 snapd 不可 mask）
+
+---
 
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
 |:---|:---|:---|
 | `DISTRO` | `arch` | `arch` / `debian` / `ubuntu` / `fedora` |
-| `EDITION` | `minimal` | `minimal` / `xfce` / `desktop` / `phosh`（非 minimal 目前为 Ubuntu 专用） |
-| `CAMERA_USERLAND` | `auto` | `auto`=Ubuntu desktop 自动构建相机用户态，其余仅装内核/静态配置；`on`/`off` 强制开关 |
+| `EDITION` | `minimal` | `minimal` / `xfce` / `desktop` / `phosh`（图形界面目前 Ubuntu 专用） |
+| `PANEL` | `auto` | `auto` 保留 DTS 默认；也可指定 `k16a_36_02_0a_vdo,lcm` 或 `k16a_42_02_0b_vdo,lcm` 强制回退 compatible |
+| `ROOTFS_MB` | 按 edition | minimal 6144 / xfce 8192 / phosh 10240 / desktop 12288 |
+| `KERNEL_ONLY` | `0` | `1` = 只构建 `Image` + `evergo.dtb`，跳过发行版 rootfs |
+| `ROOTFS_ONLY` | `0` | `1` = 只构建 rootfs，跳过内核/initramfs |
+| `INITRAMFS_ROOTFS` | *(空)* | `KERNEL_ONLY=1` 时含 `e2fsck`/`resize2fs` 的 rootfs 目录（如 Alpine minirootfs） |
+| `KERNEL_REPO` / `KERNEL_COMMIT` | Evergo-Mainline/linux_evergo / 当前验证 pin | 内核源码地址与固定提交（见 `build.sh`） |
+| `KERNEL_SRC` | *(空)* | 复用已有内核源码树（必须含当前 pin 的 DTS/配置特性） |
+| `KERNEL_ALLOW_BRANCH_FALLBACK` | `0` | 设为 `1` 才允许 pin 拉取失败时回退分支（不可复现，仅调试） |
+| `CAMERA_USERLAND` | `auto` | `auto` = Ubuntu desktop 自动构建相机用户态；`on`/`off` 强制开关 |
 | `LIBCAMERA_SRC` / `PIPEWIRE_SRC` / `SNAPSHOT_SCALE_SRC` | *(空)* | 复用本地相机用户态源码树（否则按固定 SHA 拉取） |
-| `RAM_GIB` | `6` | 仅用于产物命名；内核已从 bootloader 读 DRAM，一份 boot.img 适配 4/6/8 GiB |
-| `PANEL` | `k16a_36_02_0a_vdo,lcm` | 屏幕型号 |
-| `ROOTFS_MB` | `6144` | 根文件系统初始大小 |
-| `KERNEL_SRC` | *(空)* | 复用已有内核源码树（旧版 build.sh 留下的 pre-WiFi 树会被检测出来并报错） |
-| `BOOT_IMG` | *(空)* | 复用预编译的 boot.img：跳过内核/initramfs 编译，只构建 rootfs + userdata（CI distro job 用） |
 | `ARCH_TARBALL` | *(空)* | 复用 Arch ARM tarball |
-| `MIRROR_HOST` | `mirrors.ocf.berkeley.edu` | Arch 构建镜像站 |
+| `DEBIAN_ROOTFS_TARBALL` | *(空)* | 复用 Debian rootfs tarball |
+| `MIRROR_HOST` | `mirrors.ocf.berkeley.edu` | Alpine busybox 与部分发行版脚本使用的镜像站 |
 
 ---
 
 ## 构建流程详解
 
-### 1. 内核
+### 1. 内核与 DTB
 
 ```
 ① 取内核源码
    KERNEL_COMMIT=e0ba36305cc980f15a7c31db4642a36c65102974  ← 锁定 camera-clean 三摄版本
    git fetch --depth 1 origin $KERNEL_COMMIT && git checkout FETCH_HEAD
-   然后套用 config/patches/*.patch（目前一个：SOC 上跳过重复注册的 HIF-SDIO 驱动，
-   否则 WMT 初始化在 /dev/stpwmt 出现之前就 -EBUSY 退出）
 
 ② 应用配置
-   cp config/evergo.config  $L/out/.config   # 含 CONFIG_MTK_GEN4M_WIFI=y + 相机三摄配置
-   make olddefconfig                        # Wi-Fi 与相机符号必须存活，否则 build.sh 直接退出
+   cp config/evergo.config $KOUT/.config
+   sed CONFIG_INITRAMFS_SOURCE=$WORK/initramfs
+   make olddefconfig
+   → 断言 squashfs 解压器、WiFi（MTK_GEN4M_WIFI）、BT（BT_MTK_BTIF/BT_MTKUART）、
+     相机 10 个符号均为 =y；禁止 MTK_MT6833_CONN / VIDEO_MTK_SENINF /
+     MTK_CAMERA_ISP_RAW_SUPPORT 为 y/m，否则直接失败
 
-③ 打设备树补丁（python 正则替换）
-   • memory 节点 → RAM_GIB
-   • panel compatible → PANEL
-   • USB maximum-speed → high-speed
-   • bootargs → 精简（loglevel=4 等）
+③ DTS 最小适配
+   • PANEL≠auto 时仅替换面板 compatible 回退值（UEFI 会通过 /chosen/evergo,lcm 覆盖）
+   • EDITION=desktop 时幂等添加 gnome.initial-setup=1
+   • 不重写 bootargs/内存/USB/GPU/相机节点：这些已是 pinned DTS 的验证配置
 
-④ 编译 DTB，然后内嵌固件
+④ 编译 DTB + 内嵌触摸固件
    make dtbs
    检查 DTB 含 s5kjn1 / imx355 / ov16a1q 节点
-   config/firmware/* + mt6833-xiaomi-evergo.dtb → out/work/fw
-   .config 写入 CONFIG_EXTRA_FIRMWARE="<12 个固件 + dtb>"
-            CONFIG_EXTRA_FIRMWARE_DIR="out/work/fw"
-
-⑤ 编译内核
-   make Image
+   仅把 novatek_ts_ct_fw.bin / novatek_ts_fw.bin 复制到 out/work/fw 并写入
+   CONFIG_EXTRA_FIRMWARE；不再内嵌 WiFi/BT 固件或 DTB
 ```
 
-> ⚠️ **为什么要锁 commit？**
-> `805764287e7b` 是 `master` 上实测能跑的版本（cb9ba2ee + 6 个 WMT/gen4m 提交），Wi-Fi 就靠它。锁 SHA 是为了构建可复现，上游以后即使再改写分支也不影响。
+> ⚠️ **为什么锁 commit？**
+> 固定 SHA 保证可复现；pin 拉取失败默认直接报错退出，而不是静默换分支。
+> 旧的 `config/patches` 补丁已随 pin 更新退役（WMT HIF-SDIO 与 Novatek 按面板选固件逻辑已在树内）。
 
-> 📦 **固件为什么要内嵌？**
-> WMT 栈是编进内核的，开机时在 rootfs 出现之前就要加载 CONN/Wi-Fi 固件。`CONFIG_EXTRA_FIRMWARE` 把 12 个 blob 和设备树一起塞进 `Image`，`boot.img` 自带全部固件；rootfs 的 `/lib/firmware` 里也会装一份，因为用户态的 ROM patch launcher（wmt-init）需要读这些文件的头。
-
-> 🗑️ **`config/port` 已删除**：以前上游树缺 3 个 dt-bindings 头文件、DTS 里也没有 consys/wifi/btif 节点，所以 `build.sh` 会用 `config/port` 里 vendor 的旧 DTS 覆盖。现在 pinned 树是完整的（那 3 个头文件与树里完全一致），再覆盖旧 DTS 反而会删掉 Wi-Fi 节点，因此整套 vendored 覆盖逻辑已移除。
+> 📦 **固件为什么只内嵌触摸？**
+> 触摸在 rootfs 挂载前的启动早期就需要，因此两块 Novatek 触摸固件放进 `CONFIG_EXTRA_FIRMWARE`
+> （`CONFIG_EXTRA_FIRMWARE_DIR=out/work/fw`）。Wi-Fi/BT 固件仍安装进 rootfs `/lib/firmware`，
+> 由开机后的 `evergo-wmt.service` / `wmt-init` 和用户态驱动加载。
 
 ### 2. 根文件系统
 
-见 [多发行版机制](#多发行版机制)。
-
-装完一定要**升级到最新**，否则镜像里是几周前的包：
+见 [多发行版机制](#多发行版机制)。各发行版脚本在 chroot 内完成全量升级：
 
 | 发行版 | 升级命令 | 位置 |
 |:---|:---|:---|
 | Arch | `pacman -Syu` | `scripts/distro-arch.sh` |
-| Debian / Ubuntu | `apt-get update` → `upgrade` → `full-upgrade` → `autoremove` | `build.sh` 统一处理 |
-| Fedora | `dnf -y --refresh upgrade` | `build.sh` 统一处理 |
+| Debian / Ubuntu | `apt-get update` → `upgrade` → `full-upgrade` → `autoremove` | `scripts/distro-common.sh` |
+| Fedora | `dnf -y --refresh upgrade` | `scripts/distro-common.sh` |
 
-**为什么必须升级**：
+`build.sh` 套 overlay 后：
 
-- **Arch** 的官方 tarball 是**月度快照**，`pacman -Sy` 只同步索引不升级包
-- **mmdebstrap** 按 bootstrap 那一刻的索引装包，之后不会再动
-- **dnf** 会用缓存的 metadata 解析依赖
+1. 重写 `/etc/fstab`（`LABEL=evergo`，noatime）；
+2. 校验 snapd 未 mask、socket 已启用；
+3. 复制 `config/camera/` 静态配置；
+4. 按 `CAMERA_USERLAND` 调用 `scripts/camera-userland.sh`；
+5. 把 `config/firmware/*` 全部安装到 `/lib/firmware/`，编译静态 `tools/wmt-init.c` 到
+   `/usr/sbin/wmt-init`；
+6. 处理发行版差异（删除 Arch pacman 残留、sudo/wheel 组、启用服务、hostname 等）；
+7. mask 首启阻塞服务（**不含 snapd**）；
+8. 处理 `xfce`/`phosh`/`desktop` 的显示管理器与账号/自动登录（desktop 不建用户，交给
+   gnome-initial-setup）；
+9. 生成 `out/rootfs.img` / `.img.gz` / `.simg`。
 
-> 💡 apt 升级加了 `--force-confold`，升级时保留原配置文件，**不会中途弹交互提示**。
-> 升级结束后会删掉 `/var/lib/apt/lists/*` 缩体积，并把临时拷进去的 qemu 二进制清理掉。
->
-> overlay 应用完后，`build.sh` 复制 `config/camera/` 的静态配置；若解析出的 `CAMERA_USERLAND=on`，再调用
-> `scripts/camera-userland.sh` 构建相机用户态（见 [相机用户态集成](#相机用户态集成camera_userland)）。
-
-### 3. initramfs
-
-**4.7 MB**，静态 busybox + e2fsck + resize2fs + 依赖库：
-
-```
-bin/busybox        静态 aarch64
-bin/{sh,sleep,dd,...}  23 个 applet 链接
-init               启动脚本
-usr/sbin/e2fsck
-usr/sbin/resize2fs
-usr/lib/*.so*      8 个库 + ld-linux
-```
-
-**init 干的事**：
-
-```sh
-挂载 proc/sys/dev
-  ↓
-探测 sleep/usleep（执行一次判断，不靠 command -v）
-  ↓
-开 /dev/watchdog，后台循环喂狗（记录 PID）
-  ↓
-等 usb0 出现，配 169.254.42.1
-  ↓
-losetup -o 0x304000000 /dev/loop0 /dev/sdc
-  ↓
-mount → 检查 /.evergo-grown
-  ↓ 没有标记（首次开机）
-umount → e2fsck -fp → resize2fs → mount → touch 标记
-  ↓
-kill 喂狗循环 + 关 fd（干净交接）
-  ↓
-switch_root /newroot /sbin/init
-```
-
-**失败时**：不进 switch_root，留在 initramfs 里，屏幕显示提示 + 保留日志在 `/tmp/init.log`。
-
-### 4. 镜像
+### 3. 镜像
 
 ```bash
 mke2fs -t ext4 -F -L evergo -m 1 -q -d "$R" "$ROOTIMG"
+cp out/rootfs.img; gzip -9 -c > rootfs.img.gz; img2simg > rootfs.simg
 ```
 
-`-d` 直接从目录生成，**不需要 loop、不需要 root 挂载**。
+`-d` 直接目录生成，无需 loop 挂载。首次开机由 initramfs 的 `resize2fs` 扩展到所在分区。
 
-然后：
-```bash
-cp userdata.img out/
-gzip -9 -c userdata.img > userdata.img.gz
-img2simg userdata.img userdata.simg      # fastboot 直接刷这个
-```
-
-### 5. 打包
+### 4. 打包 UEFI 产物
 
 ```bash
-gzip -9 Image + vendor_dtb.bin          → kernel.bin
-printf '' | gzip -9                     → 空 ramdisk（20 字节）
-mkbootimg.py --kernel ... --dtb ...     → boot-nofooter.img
-avb.py --footer-template --vbmeta-template → boot.img (128 MB)
+# build.sh 内完成
+install -m 0644 $KOUT/arch/arm64/boot/Image out/Image
+install -m 0644 $DTB out/evergo.dtb
+install -m 0644 out/Image out/esp/linux/Image
+install -m 0644 out/evergo.dtb out/esp/linux/evergo.dtb
 ```
+
+`evergo-uefi-port` 的 `boot_b`（UEFI 菜单/Android 切换/外部 DTB 合并）不在本仓库构建；
+部署时把 `esp/linux/*` 复制到 ESP 的 `/linux/`，并确保 `/EFI/UniXNU/unixnu.toml` 存在。
 
 ---
 
 ## kernel 与设备树
 
-> `config/patches/0002-drm-mediatek-guard-null-crtc-state.patch`：
-> OVL/DSI IRQ 和 evergo 周期性 kick worker 可能在第一次 atomic commit 之前或 CRTC 拆除之后
-> 调 `mtk_crtc_ddp_config()`，此时 `crtc->state == NULL`，`state->pending_config` 读 NULL+0x158
-> 直接 panic（trace 里 `pc : mtk_crtc_ddp_config+0x3c`）。补丁加了 `crtc->state`/`enabled` 检查。
-
-
-### 两份 DTB
+### 当前外部 DTB 与固件布局
 
 | 位置 | 谁用 | 内容 |
 |:---|:---|:---|
-| boot.img 头 `dtb_addr` | **LK** | `config/dt_table_stock.bin`（联发科分区表） |
-| 内核 `EXTRA_FIRMWARE` | **内核** | 编译出的 `mt6833-xiaomi-evergo.dtb`（真实设备树）+ `config/firmware/` 里 12 个 WMT/gen4m 固件，全部内嵌进 `Image` |
-| `tools/wmt-init.c` | **rootfs** | 编译成静态 aarch64 的 `/usr/sbin/wmt-init`，由 `evergo-wmt.service` 在开机时执行：跑 wmt_loader/wmt_launcher 的 ioctl 序列并常驻应答 ROM patch 请求，之后 gen4m 才会 probe 出 `wlan0` |
-| `config/firmware/` | **rootfs** | 同一批固件也装到 `/lib/firmware`，给 wmt-init 读 ROM patch 头 |
-| `bluez` | **rootfs** | 各发行版脚本安装，`bluetooth.service` 开机启用（BT 核在 CONNSYS 里，走 BTIF/btmtkuart） |
-| `NetworkManager` + `nmtui` | **rootfs** | 各发行版脚本安装；`/etc/NetworkManager/conf.d/10-evergo-usb0.conf` 把 usb0 标为 unmanaged，usb0 仍由 systemd-networkd 管，wlan0 交给 NetworkManager（`nmtui`/`nmcli`） |
+| ESP `/linux/Image` | **UEFI** | `build.sh` 编译的 arm64 EFI-stub 内核 + busybox initramfs |
+| ESP `/linux/evergo.dtb` | **UEFI** | 外部 DTB（`mt6833-xiaomi-evergo.dtb`）；UEFI 合并 LK mblocks/reserved-memory/面板名后再交给内核 |
+| 内核 `CONFIG_EXTRA_FIRMWARE` | **内核** | 两块 Novatek 触摸固件（`novatek_ts_fw.bin`、`novatek_ts_ct_fw.bin`） |
+| `tools/wmt-init.c` | **rootfs** | 静态 aarch64 `/usr/sbin/wmt-init`，由 `evergo-wmt.service` 执行 WMT loader/launcher ioctl 序列并应答 ROM patch 请求 |
+| `config/firmware/` | **rootfs** | 全部 WMT/WiFi/BT 固件 + 触摸固件，安装到 `/lib/firmware/` |
+| `config/camera/` | **rootfs** | libcamera 配置、udev 规则、Snapshot D-Bus service 覆盖 |
 
-启动日志出现 `evergo: using embedded device tree` 就说明用的是第二份。
+> 🔎 **DTB 是外部的**：内核已移除 `CONFIG_MT6833_EVERGO_FORCE_DT` 内嵌 DTB 逻辑
+> （`setup_arch()` 不再读取 `firmware_request_builtin()` 的设备树），因此不要重新把 DTB 塞进
+> `CONFIG_EXTRA_FIRMWARE`；启动日志也不再出现 `using embedded device tree`。
+> UEFI 源码中的 `EvergoInstallExternalDtb` 负责把 LK 内存/保留区/面板名合并到 ESP 上的外部 DTB。
 
-> 📡 Wi-Fi 由 `CONFIG_MTK_GEN4M_WIFI=y` 编译进内核（gen4m 驱动 + WMT 栈 + `wmtWifi` 控制节点），设备树节点来自 pinned 树的 `mt6833.dtsi`（consys / wifi / btif）。旧的 `CONFIG_MTK_MT6833_CONN`（`drivers/soc/mediatek/mt6833-conn.c`）保持不设置。
-> 🔵 蓝牙走同一 CONNSYS：`CONFIG_BT_MTK_BTIF=y`（BTIF serdev 控制器）+ `CONFIG_BT_MTKUART=y`（HCI 传输），`CONFIG_BT_HCIUART=y` 是前者的依赖；`CONFIG_MT6833_EVERGO_WDT=y` 来自作者 defconfig（早期看门狗接管）。build.sh 在 `olddefconfig` 后会检查这几个符号是否还在，掉了就报错退出。
+### 内核配置要点
 
-### vendor DTB
+- `CONFIG_MTK_GEN4M_WIFI=y`：gen4m WLAN + WMT 栈编译进内核，设备树节点来自 `mt6833.dtsi`
+  （`consys@18002000` / `wifi@18000000` / `btif@1100c000`）；旧的 `CONFIG_MTK_MT6833_CONN`
+  必须保持关闭。
+- 蓝牙：`CONFIG_BT_MTK_BTIF=y` + `CONFIG_BT_MTKUART=y`，`CONFIG_BT_MTK=y`、
+  `CONFIG_MAC80211=y`；initramfs 首次启动会生成并持久化本地 BD 地址到
+  `/lib/firmware/mediatek/mt6833/BT_Addr`。
+- 相机：`MTK_SENINF` / `MTK_CAMSV30` / `MTK_CAMRAW` / `VIDEO_S5KJN1` / `VIDEO_IMX355` /
+  `VIDEO_OV16A1Q` / `VIDEO_DW9768` / `REGULATOR_WL2866D` / `DMABUF_HEAPS_SYSTEM` /
+  `DMABUF_HEAPS_CMA` 均为 `=y`；`VIDEO_MTK_SENINF` 与 `MTK_CAMERA_ISP_RAW_SUPPORT` 必须关闭。
+- Snap：`CONFIG_SQUASHFS_XZ/ZSTD/LZ4/LZO=y`（`build.sh` 在 olddefconfig 后断言）。
+- 旧的内嵌 DTB 符号 `CONFIG_MT6833_EVERGO_FORCE_DT` 与看门狗 `CONFIG_MT6833_EVERGO_WDT`
+  已不在当前内核 Kconfig 中，`config/evergo.config` 已清理。
 
-`config/vendor_dtb.bin`（170 KB）拼在 gzip(Image) 后面，**LK 需要**它来解析内存和分区。
+### 面板与触摸
 
-### AVB footer
+| 面板 | DTS 默认 compatible | 触摸固件 |
+|:---|:---|:---|
+| Tianma | `k16a_36_02_0a_vdo,lcm` | `novatek_ts_fw.bin` |
+| CSOT | `k16a_42_02_0b_vdo,lcm` | `novatek_ts_ct_fw.bin` |
 
-`config/avb_footer.bin` + `avb_vbmeta.bin` → 512 字节签名尾巴。
+实际面板由 UEFI 从 LK 数据写入 `/chosen/evergo,lcm`；`evergo_lcm()` 优先使用该值，DTS compatible
+仅作回退。两块触摸固件都内嵌在 `Image`，因此通常不需要手动指定 `PANEL`。
 
-> ⚠️ **不能删！** 虽然 bootloader 已解锁、mainline 内核也不校验，但实测**去掉它 LK 会卡在 Redmi logo**，内核根本不被加载。
+---
+
+## initramfs
+
+**约 4.7 MB**：静态 busybox（aarch64）+ 从 `INITRAMFS_ROOTFS`/rootfs 收集的 `e2fsck`、
+`resize2fs` 及依赖库 + `gadget-setup.sh` + 内联 `init`。
+
+**init 流程**：
+
+```sh
+挂载 proc/sys/devtmpfs
+  ↓
+configfs 建立 CDC-NCM（失败回退 RNDIS），配 169.254.42.1 + BBR/fq
+  ↓
+打开 /dev/watchdog，后台循环喂狗
+  ↓
+解析 /proc/cmdline 的 root= 与 evergo.shrink=
+  ↓
+选择根设备：root= → /dev/sdc60（或 sda60/sdb60/sdd60、by-partlabel/ubuntu）
+             → 回退 losetup -o 0x304000000 /dev/loop0 /dev/sdc
+  ↓
+若有 evergo.shrink=<size>：e2fsck -fy + resize2fs <rootdev> <size>
+  ↓
+mount -t ext4 -o rw,noatime <rootdev> /newroot
+  ↓
+无 /.evergo-grown（首次开机）：umount → e2fsck -fp → resize2fs → 重新挂载 → touch 标记
+  ↓
+生成 BT_Addr（如不存在）/ 修复 /sbin/init 符号链接
+  ↓
+停止喂狗循环 + 关闭 watchdog fd（干净交接）
+  ↓
+switch_root /newroot /sbin/init
+```
+
+**失败时**：不进入 switch_root，日志写到 `/tmp/init.log`（可通过 root shell 调试）。
+initramfs 里没有 dropbear；需要救援时使用 DUAL-BOOT 的 TWRP/旧内核方案。
 
 ---
 
 ## 分区与偏移
 
+### 当前验证的双系统布局（4 KiB LBA，`/dev/sdc`）
+
 ```
-eMMC 布局（来自官方 scatter）
-┌──────────────────────────────────────┐
-│ preloader / misc / … / super         │
-├──────────────────────────────────────┤ ← 0x304000000 (12.06 GiB)
-│                                      │
-│  userdata  ← 根文件系统在这           │
-│  loop0 覆盖 107.1 GiB                │
-│  ext4 首启扩到 ~106 GiB              │
-│                                      │
-└──────────────────────────────────────┘ ← 119.2 GiB (eMMC 实际容量)
+总容量：62,480,384 扇区 = 244,064 MiB
+├─ 58 userdata   LBA 3,162,112..45,436,671   (≈161.3 GiB，留给 Android /data)
+├─ 60 ubuntu     LBA 45,436,672..62,213,887  (64 GiB，ext4 LABEL=evergo，Linux rootfs)
+├─ 61 esp        LBA 62,213,888..62,476,031  (1 GiB，FAT32 LABEL=ESP，type EF00)
+└─ 59 flashinfo  原厂不动
 ```
+
+- 原厂 `misc` 是分区 1（LBA 8..135，512 KiB），低于 GPT `FirstUsableLBA=34`；
+  UEFI 直接解析整盘 GPT 定位它。
+- `boot_a` = 原厂/Android boot，`boot_b` = UEFI 预启动镜像（`boot-uefi-v*.img`）；
+  `misc` 当前 active B 槽。从 Android 回 Linux 用 `fastboot --set-active=b`。
+- 详细 `parted`/`sgdisk` 步骤、ESP 部署与救援见 [Android + Linux 双系统](DUAL-BOOT.md)。
+
+### 旧单系统偏移（initramfs 兼容回退）
 
 | 常量 | 值 |
 |:---|:---|
 | `UD_OFF`（userdata 起始） | `0x304000000` = 12,952,010,752 B = 12,352 MiB |
-| `loop0` 覆盖 | 107.1 GiB（盘尾） |
-| `boot_a` | `0xae800000` |
-| `boot_b` | `0xd4000000` |
-| boot 分区大小 | 128 MiB |
+| 根文件系统挂载 | 旧单系统：`losetup -o $UD_OFF /dev/loop0 /dev/sdc`，首启扩到盘尾 |
+| 双系统 | 直接挂载 `/dev/sdc60`（`PARTLABEL=ubuntu`），首启扩到 64 GiB 分区末尾 |
 
-> scatter 里 userdata 只声明 10 GiB，但 LK 实际报 **226 GiB**，loop 能覆盖到盘尾。
->
-> 以上是**传统单系统**布局（Linux rootfs 直接写在 userdata 起始偏移，initramfs 用 `loop0` 挂载）。
-> 如果要保留原厂 Android 并做双系统，需要改为独立的 `userdata` + `ubuntu` + `esp` GPT 分区布局并
-> 使用 UEFI 菜单/A-B 槽切换，详见 [Android + Linux 双系统](DUAL-BOOT.md)。
+initramfs 优先选择 `/dev/sdc60` 等独立分区，找不到时才回退旧的 loop0 偏移路径。
 
 ---
 
 ## 发版
 
-CI 的 `build` job 会：
+单个 `release` job（在 `plan`/`kernel`/`rootfs` 之后运行）：
 
-1. 按矩阵构建
-2. 重命名为 `boot-<distro>-<ram>gib.img` / `userdata-<distro>-<ram>gib.img.gz`
-3. 每个组合生成 `SHA256SUM-<distro>-<ram>gib.txt`
-4. 上传 artifact（保留 14 天）
-5. 发布到 tag `build-<run_number>`，说明文件是 `.github/release-notes.md`
+1. 下载全部 `evergo-*` artifacts（`Image`、`evergo.dtb`、各 `rootfs-*.simg/.img.gz`）；
+2. 过滤单文件 >2 GiB 的资产并打印 warning（这些文件留在 workflow artifacts）；
+3. 在 `release/` 中生成 `SHA256SUMS`；
+4. 发布到 tag `build-<run_number>`，说明文件为 `.github/release-notes.md`。
 
 ### 发布前检查
 
-- [ ] 真的刷到手机上验证过（至少一个发行版）
-- [ ] `df -h /` 显示 106G
-- [ ] `ssh root@169.254.42.1` 能登
+- [ ] `bash -n build.sh scripts/*.sh`、YAML 语法检查通过
+- [ ] 干净内核 worktree 上 `make olddefconfig` 通过，WiFi/BT/相机/squashfs 断言全部满足
+- [ ] `kernel` job 产出 `Image` + `evergo.dtb`，DTB 含 `s5kjn1/imx355/ov16a1q`
+- [ ] 至少一个 rootfs job 通过，`dumpe2fs -h out/rootfs.img` 显示 `volume name: evergo`
+- [ ] 真机部署：ESP `/linux/Image`+`evergo.dtb` 与 `boot_b` 正常启动，SSH `root@169.254.42.1` 可登
+- [ ] `df -h /` 显示已扩展到 `ubuntu` 分区（或旧单系统盘尾）
 - [ ] `dmesg | grep -i watchdog` 没有 `did not stop`
-- [ ] `cat /etc/hostname` 是 `evergo` 不是空
+- [ ] `cat /etc/hostname` 是 `evergo`
+
+---
+
+## 相机用户态集成（CAMERA_USERLAND）
+
+相机内核配置/DTB 断言和静态配置由 `build.sh` 负责：内核 pin 到三摄验证提交，`olddefconfig`
+后检查 10 个相机符号 `=y` 并禁止厂商 ISP6S 与实验性 `VIDEO_MTK_SENINF`。
+
+完整用户态由 `scripts/camera-userland.sh` 在 rootfs chroot 内用 qemu-user 构建安装：
+
+- **`CAMERA_USERLAND=auto`（默认）**：`DISTRO=ubuntu` + `EDITION=desktop` 时自动 `on`，其余只复制
+  内核配置、udev 规则和静态配置；`on`/`off` 可手动覆盖。
+- **固定源码**：默认按固定 SHA 拉取 `Evergo-Mainline/libcamera`（0.8 `evergo-cam`）、
+  `Evergo-Mainline/pipewire`（`evergo-rotation`）和 `Evergo-Mainline/snapshot-video-scale` 到
+  `out/src/camera/`；可用 `LIBCAMERA_SRC` / `PIPEWIRE_SRC` / `SNAPSHOT_SCALE_SRC` 指向本地工作树。
+- **安装结果**：libcamera 0.8 + `ipa_softisp.so` + `s5kjn1.yaml` tuning、`libspa-libcamera.so`、
+  `libsnapshot-video-scale.so`、`/etc/libcamera/configuration.yaml`、udev 规则和 Snapshot D-Bus 覆盖。
+- **ABI 兼容**：Ubuntu 自带的 `libcamera*.so.0.7.0` 会被替换，并建立 `0.7 -> 0.8` 兼容链接。
+- **构建环境**：脚本在目标 rootfs 内用 apt 安装 meson/ninja/g++/开发头文件及 PipeWire/GStreamer/Snapshot
+  运行包（需网络），宿主只需 `qemu-user-static` 和 chroot 权限；结束时清理临时 qemu/stage/policy-rc.d。
+- **配置要点**：`configuration.yaml` 对 `mtk-seninf` 强制 `software_isp: true`，设置 `mode: gpu`、
+  `threads: 6`（EGL 不可用时自动回退 CPU）；tuning 路径为
+  `/usr/share/libcamera/ipa/softisp/s5kjn1.yaml`。
+
+---
+
+## 桌面版与中文
+
+- `edition=minimal`：SSH + NetworkManager + `nmtui` + Wi-Fi/触摸，默认 6144 MiB rootfs。
+- `edition=xfce`：XFCE + LightDM 自动登录（默认 8192 MiB）；overlay 带
+  `/etc/X11/xorg.conf.d/10-evergo.conf`（`kmsdev=/dev/dri/card0`、`AccelMethod none`），
+  否则 Xorg 在 platform DRM 找不到 busID 起不来。
+- `edition=phosh`：Phosh + GDM 自动登录（默认 10240 MiB），AccountsService 会话设为 phosh。
+- `edition=desktop`：完整 `ubuntu-desktop`（保留 recommends）+ 中文语言包、Noto CJK 字体、
+  `ibus-libpinyin`；不预建用户、不自动登录，`build.sh` 幂等添加 `gnome.initial-setup=1`，
+  首次开机由 GDM 拉起 GNOME Initial Setup；默认 12288 MiB，自动构建相机用户态。
+- **所有发行版**都带中文字体和 `zh_CN.UTF-8` locale。
+- **Snap**：内核 squashfs XZ/ZSTD/LZ4/LZO 全开，Ubuntu/Debian 预装 snapd 并确保不 mask。
+  桌面版只用 apt pin 排除 snap 版 `firefox`/`thunderbird`（snapd 仍在镜像中可用）。
+
+---
+
+## 启动脚本与面板
+
+- rootfs overlay 是发行版中立的：登录横幅从 `/etc/os-release` 读取发行版名；pacman 相关文件只在
+  arch 镜像保留，其它发行版构建时删除。
+- 面板选择：当前内核的 Novatek 触摸驱动通过 `of_find_compatible_node()` / `evergo_lcm` 选择
+  `novatek_ts_fw.bin` 或 `novatek_ts_ct_fw.bin`；UEFI 会把 LK 面板名合并到外部 DTB 的
+  `/chosen/evergo,lcm`，无需在构建时打补丁。
+- 触摸固件与早期启动：只内嵌触摸固件；WiFi/BT 由 rootfs 提供（见 [kernel 与设备树](#kernel-与设备树)）。
 
 ---
 
@@ -489,146 +544,3 @@ CI 的 `build` job 会：
 [← 返回 README](../README.md)
 
 </div>
-
-
-## 启动细节（initramfs）
-
-* `/sbin/init` 自愈：chroot 里构建的 systemd 发行版有时会丢 `/sbin/init` 符号链接，initramfs 现在会在 switch_root 前创建它（`/sbin/init -> ../lib/systemd/systemd`），并以显式 init 路径 `exec switch_root /newroot "$INITBIN"` 交接；否则会停在 initramfs shell。
-* 触摸固件与 WiFi/BT blob 一样通过 `CONFIG_EXTRA_FIRMWARE` 内嵌进 Image，所以驱动在 initramfs 阶段就能 `request_firmware()` 成功（日志 `Update firmware success!`）。
-* USB 不再被 `g_serial` 占用：内核不编 `CONFIG_USB_G_SERIAL`，initramfs 用 configfs 建 CDC-NCM，系统起来后 `usb0` 走 systemd-networkd（169.254.42.1），SSH 可用。
-
-## 桌面版与中文
-
-* `edition=minimal`：现有最小镜像（SSH + nmtui + WiFi + 触摸），默认 6144 MiB rootfs。
-* `edition=desktop`：完整 Ubuntu 桌面。`build.sh` 里 `EDITION=desktop` 会把 rootfs 提到
-  12288 MiB、默认 `graphical.target`、并在内核 cmdline 加 `gnome.initial-setup=1`；
-  **不创建任何用户、不写 GDM 自动登录**，首次开机由 GDM 启动 GNOME Initial Setup；
-  `scripts/distro-common.sh` 安装 `ubuntu-desktop`（带 recommends）、`language-pack-zh-hans`、
-  `language-pack-gnome-zh-hans`、`ibus-libpinyin`。
-* **所有发行版**都加了中文字体（`fonts-noto-cjk` / `noto-fonts-cjk` /
-  `google-noto-sans-cjk-fonts`）和 `zh_CN.UTF-8` locale。
-* **Snap 支持**：内核配置启用 `CONFIG_SQUASHFS_ZLIB/XZ/ZSTD/LZ4/LZO`，并保留 `BLK_DEV_LOOP`、
-  `CONFIG_SECCOMP`，`snap`/`snapd` 可以直接挂载并安装 snap（`snap install snap-store` 已验证）。
-  之前只开了 ZLIB，xz/zstd 压缩的 snap 会报 “cannot mount squashfs image … bad superblock”。
-* 桌面 userdata 稀疏镜像超过 GitHub Release 的 **2 GiB/asset** 限制：workflow 会把大镜像
-  只上传到 run artifacts，Release 里只放 `boot-*.img`（和 <2 GiB 的小镜像），并打
-  `::warning::`。要拿桌面镜像请从 Actions run 的 artifacts 下载。
-
-## 构建流水线（当前）
-
-* `plan`：根据 `distro` / `ram_gib` / `edition` 生成矩阵。
-* `boot`：**每个内存变体只编一次内核**，`KERNEL_ONLY=1` 跳过所有发行版 rootfs；
-  日志里会看到 `kernel-only build: distribution rootfs + userdata skipped`，
-  **不会再为每个发行版去编 Arch**（旧版本 boot job 会跑默认发行版 arch，这就是
-  “每个发行版都在编 arch”的原因，已修复）。
-* `distro`：下载 `boot-<ram>gib` artifact，`BOOT_IMG=` 复用内核，只建对应发行版 rootfs
-  和 userdata；`DISTRO`/`EDITION` 由矩阵传入。Ubuntu desktop job 默认触发
-  `CAMERA_USERLAND=auto -> on`，会在 rootfs 阶段额外构建 libcamera 0.8 + PipeWire SPA + Snapshot helper
-  （首次耗时数分钟，源码缓存到 `out/src/camera/`）；其他 job 只复制相机静态配置。
-
-## 文档提交不触发构建
-
-`.github/workflows/build.yml` 的 `push.paths-ignore` 包含 `README.md`、`docs/**`、`*.md`，
-所以**只改文档的提交不会触发 CI 构建**；要发版请手动 Run workflow 或改代码提交。
-
-## 启动脚本与面板（2026-11）
-
-* rootfs overlay 现在是**发行版中立**的：`arch-boot-marker.service` 改成了
-  `evergo-boot-marker.service`，登录横幅从 `/etc/os-release` 读发行版名，不再写死
-  "Arch Linux ARM"；pacman 相关文件只在 arch 镜像里保留（其它发行版构建时删除）。
-* `config/patches/0003-novatek-touch-fw-by-panel.patch`：触摸固件按 DT 面板节点选择
-  （Tianma/CSOT），修掉 Tianma 屏右侧触控条失灵。patch 已核对可应用到 pinned kernel。
-
-## XFCE 的 X server 配置（2026-11）
-
-XFCE 版在 rootfs overlay 里带 `/etc/X11/xorg.conf.d/10-evergo.conf`：
-
-```
-Section "Device"
-    Identifier "evergo"
-    Driver "modesetting"
-    Option "kmsdev" "/dev/dri/card0"
-    Option "AccelMethod" "none"
-EndSection
-```
-
-mediatek-drm 是 platform device，不写 `kmsdev` 时 Xorg 的 modesetting 探测会失败，
-退回通用 fbdev 后报 `Cannot run in framebuffer mode. Please specify busIDs ...`，
-LightDM 因此起不来。写上 kmsdev 后 X server 正常启动（软件渲染，够 XFCE 用）。
-
-## Phosh：手机专用触控桌面（edition=phosh）
-
-XFCE 虽然流畅，但它的 UI 是桌面式的，触摸目标和交互不适合手机。`edition=phosh` 装的是
-**Phosh**（Purism 的手机 Wayland 桌面，phoc + squeekboard 虚拟键盘 + phosh-mobile-settings），
-配合 GNOME 后端组件，RAM/CPU 占用远低于完整 GNOME，而且交互是为触控和单手设计的：
-
-* 包：`gdm3 phosh phoc squeekboard phosh-mobile-settings gnome-settings-daemon
-  gnome-console gnome-text-editor nautilus upower gnome-control-center` + 中文包/字体/ibus；
-* gdm 自动登录 `evergo`，并在 `/var/lib/AccountsService/users/evergo` 里把
-  `Session=phosh` 写死（否则 gdm 会默认进 GNOME）；
-* rootfs 默认 10 GiB。
-
-## GPU（Panfrost）与 Phosh 流畅度（2026-11）
-
-我们的 DTS 之前**没有 GPU OPP 表**，panfrost 用未校准的电压跑，GPU 会随机
-`JOB_READ_FAULT` / translation fault / job timeout（每次卡 1-3 秒），合成器就退化成软件渲染，
-Phosh/GNOME 因此「卡爆」。
-
-参考同 SoC 的 [a22x-mainline](https://github.com/Dodaskot/a22x-mainline)（Galaxy A22 5G, MT6833）：
-厂商 OPP 电压依赖 EEMG 校准，mainline 不做校准，必须用保守电压。照它的结论改成
-
-* GPU core（VPROC1 buck）= 0.78125 V（≤950 MHz）/ 0.80 V（1000 MHz）/ 0.85 V（1068 MHz）；
-* GPU SRAM（VSRAM_MD LDO）= 固定 **0.85 V**；
-* OPP 表：390 / 467 / 545 / 622 / 700 / 790 / 880 / 950 / 1000 / **1068 MHz**
-  （已在内核 `bf899a2f` 中，build 不需要再改 DTS）。
-
-改完后真机验证：Phosh 使用 `GL renderer: Mali-G57 MC2 (Panfrost)`，dmesg 中
-panfrost fault 归零，滑动/应用/手势都流畅。若 GPU 仍异常，可以临时用
-`WLR_RENDERER=pixman` 回退软件渲染（能用的下限）。
-
-## 内核基线、CVE 与蓝牙（2026-11）
-
-* 内核已改为 **Evergo-Mainline/linux_evergo master**，pin 到 `7d015704`：包含 CPU 2.4 GHz、
-  GPU 950/1000/1068 MHz、MT6360 Type-C/PD、音量键修正、温控 trip 85/95/105 °C、
-  单 MC 域 cpu-map 等全部上机验证过的提交。
-* 我们仍是 **7.3-rc4** 基线，所以做了两个安全处理：
-  * **CVE-2026-31648**（filemap_map_pages nr_pages 下溢，arm64 上 stress 触发
-    Bad page state）：本 tree 已经包含修复（`end_pgoff` 在 `next_uptodate_folio()` 之前计算），
-    无需额外处理；
-  * **CVE-2026-98385**（account_mm_sched 的 mm UAF，7.3-rc5 才修）：在
-    `config/evergo.config` 里 **关闭 `CONFIG_SCHED_CACHE`**，把这条竞争路径从编译期去掉。
-    长期方案是把整个 MT6833 port rebase 到 7.3-rc5+/稳定版。
-* 蓝牙（新 tree）：`btmtk_stp` 从 `/lib/firmware/mediatek/mt6833/BT_Addr`
-  （6 字节，MSB first）读 BD 地址；Android 的出厂地址在 nvdata 里，主线暂时解不出。
-  initramfs 在首次启动时生成一个 locally-administered 地址并持久化到 rootfs，
-  **所以刷机后第一次启动 BT 无地址，重启一次后生效**。bluez 服务已默认启用。
-
-## 硬件按键（2026-11-03）
-
-* DTS 里加了 `mt6359-keys`（KEY_POWER + home key = **KEY_VOLUMEUP**）和
-  `keypad@10010000`（mt6779-keypad，音量减 KPCOL0/1，keymap 用 rows*cols 个
-  keycode，不是三元组）。早期版本音量加减相反，已在内核 `8a430c3a` 修正。
-* 配置 `CONFIG_KEYBOARD_MTK_PMIC=y` / `CONFIG_KEYBOARD_MT6779=y`。
-* 真机（SSH）验证：`/proc/bus/input/devices` 里出现
-  `mt6779-keypad`（event0）和 `mtk-pmic-keys`（event1），dmesg 无报错。
-  物理按键动作留给用户实测。
-
-## 音频/麦克风（已实现）
-
-声卡已随内核 `fa946a3b` 落地（MT6833 AFE + MT6359 codec + 功放），`speaker-test` /
-`arecord` 实测正常。以下保留当时的移植调研记录：从 **stock vendor DTB**（`config/vendor_dtb.bin`，用
-`dtc -I dtb -O dts` 解出）拿到 evergo 的真实音频布局：
-
-* `sound { compatible = "mediatek,mt6833-mt6359-sound"; }`
-* `mt6359_snd { compatible = "mediatek,mt6359-sound"; }`
-* `accdet`, `audio_sram@11212000`, `mtk-btcvsd-snd@18050000`
-* vendor 的 `mt6833-sound` 节点（AFE）以及音频 pinctrl 组
-
-以及 a22x-mainline 的同 SoC 音频补丁（AFE 用 mt8192 驱动 + 新增
-`clk-mt6833-audsys`、mt6359 codec/accdet、机器驱动、功放），已下载在
-`/root/a22x-audio/`。
-
-移植顺序：DTS（afe/sound/mt6359_snd/accdet/audio_sram/amp）→ 内核驱动补丁
-（mt8192-afe mt6833 compatible、audsys clk、machine driver）→ 配置 →
-rootfs ALSA UCM。之后再做传感器（ICM-40607/MMC5603/MN78911）、MT6360 充电/
-MT6359 fuel gauge、手电筒/震动/休眠。

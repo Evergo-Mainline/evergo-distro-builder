@@ -21,7 +21,7 @@
 
 | 文档 | 一句话说明 | 适合谁 |
 |:---|:---|:---|
-| [TUTORIAL.md](TUTORIAL.md) | 下载 → fastboot → 首次开机 → SSH/Wi-Fi 全流程 | 第一次刷机的人 |
+| [TUTORIAL.md](TUTORIAL.md) | 下载 → UEFI/双系统部署 → 首次开机 → SSH/Wi-Fi 全流程 | 第一次刷机的人 |
 | [BUILDING.md](BUILDING.md) | 本地/CI 构建、发行版矩阵、内核配置、产物说明 | 想自己出包的人 |
 | [MODULES.md](MODULES.md) | 每个硬件功能对应的内核模块、固件、补丁 | 想改内核的人 |
 | [HARDWARE.md](HARDWARE.md) | CPU/GPU/充电/传感器/Snap/PD 的实测支持状态 | 想确认功能是否可用 |
@@ -45,8 +45,8 @@
 
 | 症状 | 先看 |
 |:---|:---|
-| 刷完黑屏 / 不进系统 | [TROUBLESHOOTING · 启动类](TROUBLESHOOTING.md) |
-| 存储没变成 106 GiB | [TROUBLESHOOTING · 扩容](TROUBLESHOOTING.md) |
+| 刷完黑屏 / 不进 UEFI 菜单 / 不进系统 | [DUAL-BOOT.md](DUAL-BOOT.md) · [TROUBLESHOOTING · 启动类](TROUBLESHOOTING.md) |
+| rootfs 没有扩到所在分区大小 | [TROUBLESHOOTING · 文件系统类](TROUBLESHOOTING.md) |
 | SSH 连不上 `169.254.42.1` | [教程 · 连接](TUTORIAL.md) |
 | Wi-Fi 扫描不到 | [踩坑记录 · 网络](TROUBLESHOOTING.md) |
 | 随机 panic / 死机 | [PANIC.md](PANIC.md) |

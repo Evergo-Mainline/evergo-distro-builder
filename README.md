@@ -2,7 +2,7 @@
 
 # 📱 红米 Note 11T 5G · 多发行版 Linux
 
-**把手机变成一台 106 GiB 存储、SSH 可登、Snap 可用的 Linux 电脑**
+**在 Redmi Note 11T 5G 上运行完整 Linux：UEFI 外部 DTB 启动、Android 双系统、SSH 可登、Snap 可用**
 
 [![设备](https://img.shields.io/badge/设备-evergo%20%2F%20everpal-FF6900?style=for-the-badge&logo=xiaomi&logoColor=white)](https://github.com/Evergo-Mainline/evergo-distro-builder)
 [![SoC](https://img.shields.io/badge/SoC-MT6833%20天玑810-00A3E0?style=for-the-badge)](https://github.com/Evergo-Mainline/evergo-distro-builder)
@@ -14,7 +14,7 @@
 </div>
 
 > 🍥 跑在手机裸硬件上的 **mainline Linux** —— 不是 Android，也不是套壳。
-> 基于 [Evergo-Mainline/linux_evergo](https://github.com/Evergo-Mainline/linux_evergo) 主线内核，本仓库负责把它打包成**刷完就能用**的成品镜像。
+> 基于 [Evergo-Mainline/linux_evergo](https://github.com/Evergo-Mainline/linux_evergo) 主线内核，本仓库负责构建 **UEFI 启动所需的 `Image` + `evergo.dtb`** 以及多发行版 **rootfs**。
 
 ---
 
@@ -39,14 +39,15 @@
 | | |
 |:---|:---|
 | 📱 **完整 Linux** | Arch / Debian / Ubuntu / Fedora 四发行版，`systemd` + 包管理器 + SSH，开箱即用 |
-| 💾 **106 GiB 存储** | 128 GB eMMC 首次开机自动扩容，不再是玩具系统 |
-| 🖥️ **三种形态** | `minimal` 命令行、`xfce` 轻量桌面、`desktop` 完整 Ubuntu 桌面（GNOME + Snap） |
-| 📶 **Wi-Fi / USB 网络** | MediaTek WMT/gen4m Wi-Fi，CDC-NCM USB 网卡（`169.254.42.1`） |
+| 🤖 **Android + Linux 双系统** | UEFI 菜单切换 `Evergo Linux` / `Android (Slot A)` / `UniXNU`；独立 `ubuntu` + `esp` 分区 |
+| 💾 **自动扩容** | rootfs 首次开机扩展到所在分区（双系统验证机 `ubuntu` 分区 64 GiB） |
+| 🖥️ **四种形态** | `minimal` 命令行、`xfce` 轻量桌面、`phosh` 手机触控桌面、`desktop` 完整 Ubuntu 桌面（GNOME + Snap + 相机用户态） |
+| 📶 **Wi-Fi / USB 网络** | MediaTek WMT/gen4m Wi-Fi（固件随 rootfs 提供），CDC-NCM USB 网卡（`169.254.42.1`） |
 | 🎮 **2.4 GHz + 1068 MHz** | 大核短时 2.4 GHz、GPU 最高 1068 MHz，性能全开（详见[性能数据](#-性能数据)） |
 | 🔋 **电源完整** | MT6360 充电 + MT6359 电量计 + Type-C/PD 节点，`upower`/`power-profiles-daemon` 可用 |
 | 🌡️ **温控 / 降频** | 13 路 LVTS + passive cooling，满载自动降频不烫手 |
-| 📦 **Snap 可用** | 内核启用 squashfs XZ/ZSTD/LZ4/LZO，`snap install` 正常 |
-| 🔐 **安全** | 内核 7.3 主线 + AVB 签名启动链，SSH 密码登录 |
+| 📦 **Snap 可用** | 内核启用 squashfs XZ/ZSTD/LZ4/LZO，镜像预装并启用 snapd |
+| 🔐 **启动链** | UEFI + ESP + 外部 DTB（内核 7.3 主线），SSH 密码登录 |
 
 ---
 
@@ -54,26 +55,32 @@
 
 ### 1️⃣ 下载
 
-前往 [**Releases**](https://github.com/Evergo-Mainline/evergo-distro-builder/releases)，按手机内存挑选：
+前往 [**Releases**](https://github.com/Evergo-Mainline/evergo-distro-builder/releases)，下载：
 
-- `boot-<发行版>-<内存>gib.img` —— 内核 + initramfs
-- `userdata-<发行版>-<内存>gib.img.gz` —— 根文件系统
+- `Image` —— arm64 EFI-stub 内核（内嵌 initramfs），放到 ESP `/linux/Image`
+- `evergo.dtb` —— 外部设备树，放到 ESP `/linux/evergo.dtb`
+- `rootfs-<发行版>[-<edition>].simg` / `.img.gz` —— ext4 根文件系统
+- `SHA256SUMS` —— 发布文件校验和
 
-> 🧠 **一份镜像适配全部内存**：内核会从 bootloader 读回真实 DRAM 大小并裁剪，
-> 4 / 6 / 8 GiB 机型共用同一份 `boot.img`（Release 里 `6gib`/`8gib` 文件内容相同）。
+> 🧠 **不再区分内存变体**：UEFI 会把 LK 提供的实际内存/预留区/面板信息合并进外部 DTB，
+> 4 / 6 / 8 GiB 共用同一份 `Image` + `evergo.dtb`。
+>
+> 📏 超过 GitHub Release 2 GiB 限制的 rootfs（常见于桌面版）只上传到 Actions artifacts，
+> 请从对应 workflow run 下载。
 
-### 2️⃣ 刷入
+### 2️⃣ 部署
 
-```bash
-gunzip userdata-debian-6gib.img.gz
+当前版本采用 **UEFI + ESP + 独立 `ubuntu` 分区**启动，并支持与 Android 双系统共存。
+完整分区、ESP 部署、UEFI `boot_b` 与槽切换步骤见 **[Android + Linux 双系统](docs/DUAL-BOOT.md)**。
 
-fastboot -S 200M flash boot_a    boot-debian-6gib.img
-fastboot -S 200M flash boot_b    boot-debian-6gib.img
-fastboot -S 200M flash userdata  userdata-debian-6gib.img
-fastboot reboot
-```
+概要：
 
-> 💡 Windows 版 fastboot 处理不了大文件，见 **[刷机教程 · Windows 用户注意](docs/TUTORIAL.md#windows-用户注意)**。
+1. 用 `evergo-uefi-port` 的 `boot-uefi-v*.img` 刷入 `boot_b`；
+2. 按 DUAL-BOOT 用 `parted`/`sgdisk` 准备 `ubuntu`（ext4）与 `esp`（FAT32）分区；
+3. 把 `Image`、`evergo.dtb` 和 UniXNU 配置放入 ESP，把 rootfs 写入 `ubuntu` 分区；
+4. 重启进入 UEFI 菜单选择 `Evergo Linux`。
+
+> 旧的 LK 单系统 `boot.img` / `userdata` 刷法已随本版本构建链退役；旧 Release 仍可下载历史镜像。
 
 ### 3️⃣ 连上
 
@@ -92,36 +99,37 @@ ssh root@169.254.42.1        # 密码 evergo
 
 ### 发行版
 
-| 发行版 | 版本 | userdata 体积 | 包管理器 |
+| 发行版 | 版本 | 默认 minimal rootfs | 包管理器 |
 |:---|:---|:---:|:---|
-| 🟦 **Arch Linux ARM** | rolling | 840 MB | `pacman` |
-| 🟥 **Debian** | 13 (trixie) | 162 MB | `apt` |
-| 🟧 **Ubuntu** | 26.04 LTS | 206 MB | `apt` |
-| 🟪 **Fedora** | 44 | 142 MB | `dnf` |
+| 🟦 **Arch Linux ARM** | rolling | 6 GiB | `pacman` |
+| 🟥 **Debian** | 13 (trixie) | 6 GiB | `apt` |
+| 🟧 **Ubuntu** | 26.04 LTS | 6 GiB | `apt` |
+| 🟪 **Fedora** | 44 | 6 GiB | `dnf` |
 
 ### 桌面形态（`edition`）
 
 | edition | 内容 | 适合 |
 |:---|:---|:---|
-| `minimal` | SSH + NetworkManager + `nmtui` + `evergo-*` 工具 | 服务器 / 最稳最省内存 |
-| `xfce` | XFCE + LightDM + 中文 | 想要图形界面但不吃内存 |
-| `desktop` | **完整 `ubuntu-desktop`**：GNOME 全套应用、中文语言包、IBus 拼音、Snap | 当主力桌面用 |
+| `minimal` | SSH + NetworkManager + `nmtui` + `evergo-*` 工具（6 GiB） | 服务器 / 最稳最省内存 |
+| `xfce` | XFCE + LightDM + 中文（8 GiB） | 想要图形界面但不吃内存 |
+| `phosh` | Phosh 手机触控桌面 + GDM 自动登录（10 GiB） | 当触屏设备用 |
+| `desktop` | **完整 `ubuntu-desktop`**：GNOME 全套应用、中文、IBus 拼音、Snap、相机用户态（12 GiB） | 当主力桌面用 |
 
 > 🧑‍🚀 `desktop` 镜像**不预建账号**：首次开机由 GDM 拉起 **GNOME Initial Setup**，
 > 语言、账号、密码全部由用户自己设置，真正做到开箱即用。
 >
-> 📦 桌面 rootfs 约 12 GiB，userdata 稀疏镜像超过 2 GiB，因此**只进 Actions artifacts，不进 Release**；
-> Release 里提供对应的 `boot-*.img` 和轻量镜像。
+> 📦 桌面 rootfs 约 12 GiB，稀疏镜像通常超过 2 GiB，因此**只进 Actions artifacts，不进 Release**；
+> Release 里提供 `Image`、`evergo.dtb` 和较小的 rootfs 镜像。
 
 ### 面板与触摸
 
-| 面板 | `PANEL` | 触摸固件 |
+| 面板 | `PANEL` 兼容字符串（回退值） | 触摸固件 |
 |:---|:---|:---|
-| 天马 Tianma | `k16a_36_02_0a_vdo` | `novatek_ts_fw.bin` |
-| 华星 CSOT | `k16a_42_02_0b_vdo` | `novatek_ts_ct_fw.bin` |
+| 天马 Tianma | `k16a_36_02_0a_vdo,lcm` | `novatek_ts_fw.bin` |
+| 华星 CSOT | `k16a_42_02_0b_vdo,lcm` | `novatek_ts_ct_fw.bin` |
 
-触摸固件按 DTS 面板节点**自动选择**；选错面板会表现为显示/触摸异常。
-不确定时两个都刷一次试。
+内核会通过 UEFI 合并的 `/chosen/evergo,lcm` **自动识别实际面板并选择对应触摸固件**，
+两种触摸固件都已内嵌进 `Image`；只有 A/B 测试时才需要用 `PANEL=` 强制回退 compatible 字符串。
 
 ---
 
@@ -130,11 +138,11 @@ ssh root@169.254.42.1        # 密码 evergo
 | 子系统 | 状态 | 说明 |
 |:---|:---:|:---|
 | 主控 MT6833 / 天玑 810（8 核） | ✅ | 单 MC 域，`lscpu` 显示 8 物理核 |
-| 存储 128 GB eMMC → 106 GiB | ✅ | 首次开机自动 resize |
-| 显示 `mediatekdrmfb` 帧缓冲 | ✅ | 含 90 Hz 面板时序 |
-| 触摸 Novatek NT36672C | ✅ | 固件内嵌，suspend/resume 已修复 |
-| Wi-Fi（MT6631 / gen4m） | ✅ | WMT 拉起 CONNSYS，NetworkManager 管理；`regdom=CN` |
-| 蓝牙 | 🟡 | BT 核可上电、HCI 5.1，但无出厂地址（BlueZ 不可用） |
+| 启动链 / 双系统 | ✅ | UEFI 菜单（Linux / Android Slot A / UniXNU）+ 外部 DTB；独立 `ubuntu`/`esp` 分区 |
+| 存储 128 GB UFS 2.2 | ✅ | 首次开机自动扩展到所在分区（验证机 `ubuntu` 64 GiB） |
+| 显示 / 触摸 | ✅ | `mediatek-drm` + 90 Hz；两种 K16A 面板自动识别并加载对应 Novatek 固件 |
+| Wi-Fi（MT6631 / gen4m） | ✅ | WMT 拉起 CONNSYS，固件由 rootfs `/lib/firmware` 提供；NetworkManager 管理；`regdom=CN` |
+| 蓝牙 | 🟡 | BTIF + btmtkuart 可上电，initramfs 生成并持久化本地 BD 地址；BlueZ 传输待实测 |
 | USB CDC-NCM | ✅ | 高速模式实测 ~5.2 MB/s |
 | 音频 / 麦克风 | ✅ | MT6833 AFE + MT6359 sound card |
 | 振动马达 | ✅ | AW8697 haptic |
@@ -146,7 +154,7 @@ ssh root@169.254.42.1        # 密码 evergo
 | Snap / squashfs | ✅ | XZ / ZSTD / LZ4 / LZO 全开 |
 | 虚拟化 / TUN / VHOST | ✅ | `kvm`、`vhost-net`、`tun` |
 | 基带 / 通话 | ❌ | 未移植 |
-| 相机 | 🟡 | 三摄内核已出图（S5KJN1 / IMX355 / OV16A1Q）；用户态相机栈与发行版集成见 [相机文档](docs/camera/HANDOFF.md) |
+| 相机 | 🟡 | 三摄（S5KJN1 / IMX355 / OV16A1Q）内核出图；`config/camera` + Ubuntu desktop 的 libcamera 0.8 / PipeWire SPA / Snapshot 用户态构建已接入；实机回归见 [相机文档](docs/camera/HANDOFF.md) |
 
 ---
 
@@ -175,37 +183,47 @@ Ubuntu 24.04 主机（或 CI runner），需要：
 ```bash
 sudo apt-get install -y build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
   ccache bc bison flex libssl-dev libelf-dev libncurses-dev cpio gzip xz-utils zstd \
-  p7zip-full python3 device-tree-compiler patch debootstrap e2fsprogs \
-  qemu-user-static android-sdk-libsparse-utils
+  bzip2 unzip file python3 device-tree-compiler ca-certificates curl \
+  debootstrap e2fsprogs qemu-user-static android-sdk-libsparse-utils
 ```
 
 ### 一句话构建
 
 ```bash
-# 完整镜像（以 Ubuntu 26.04 最小版、6 GiB 为例）
-DISTRO=ubuntu EDITION=minimal RAM_GIB=6 ./build.sh
+# 完整构建（内核 + DTB + 指定发行版 rootfs）
+DISTRO=ubuntu EDITION=desktop ./build.sh
 
-# 只构建内核 + boot.img（快速迭代内核/DTB）
-KERNEL_ONLY=1 INITRAMFS_ROOTFS=$PWD/rootfs-alpine RAM_GIB=6 ./build.sh
+# 只构建 UEFI 内核产物 Image + evergo.dtb（需要提供含 e2fsprogs 的 rootfs 供 initramfs 收集工具）
+KERNEL_ONLY=1 INITRAMFS_ROOTFS=$PWD/rootfs-alpine ./build.sh
+
+# 只构建 rootfs（不编译内核；CI 的 rootfs job 使用此模式）
+ROOTFS_ONLY=1 DISTRO=ubuntu EDITION=desktop ./build.sh
 ```
 
 产物在 `out/`：
 
 ```text
-out/boot.img           # boot_a / boot_b
-out/userdata.simg      # rootfs 镜像
+out/Image              # UEFI ESP /linux/Image
+out/evergo.dtb         # UEFI ESP /linux/evergo.dtb
+out/esp/linux/         # 上述两者的 ESP 拷贝目录
+out/rootfs.img         # ext4 rootfs（LABEL=evergo）
+out/rootfs.img.gz      # gzip 原始镜像
+out/rootfs.simg        # Android sparse 镜像
+out/SHA256SUMS
 ```
 
 常用环境变量：
 
 | 变量 | 默认 | 作用 |
 |:---|:---|:---|
-| `DISTRO` | `debian` | `arch` / `debian` / `ubuntu` / `fedora` |
-| `EDITION` | `minimal` | `minimal` / `xfce` / `desktop` |
-| `RAM_GIB` | `6` | `6` 或 `8`，决定 DTB 内存节点 |
-| `PANEL` | `k16a_36_02_0a_vdo,lcm` | 面板型号 |
-| `KERNEL_ONLY` | `0` | `1` = 只构建内核 |
-| `BOOT_IMG` | — | 复用已有 boot.img，跳过内核编译 |
+| `DISTRO` | `arch` | `arch` / `debian` / `ubuntu` / `fedora` |
+| `EDITION` | `minimal` | `minimal` / `xfce` / `desktop` / `phosh`（图形界面目前仅 Ubuntu） |
+| `PANEL` | `auto` | `auto` 由 UEFI/kernel 识别；可指定 `k16a_36_02_0a_vdo,lcm`（Tianma）或 `k16a_42_02_0b_vdo,lcm`（CSOT）作回退 |
+| `ROOTFS_MB` | 见下 | minimal 6144 / xfce 8192 / phosh 10240 / desktop 12288 MiB |
+| `KERNEL_ONLY` | `0` | `1` = 只构建 `Image` + `evergo.dtb` |
+| `ROOTFS_ONLY` | `0` | `1` = 只构建 rootfs 镜像 |
+| `INITRAMFS_ROOTFS` | — | `KERNEL_ONLY=1` 时提供含 `e2fsck`/`resize2fs` 的 rootfs（如 Alpine minirootfs） |
+| `CAMERA_USERLAND` | `auto` | `auto` = Ubuntu desktop 自动构建相机用户态；`on`/`off` 强制开关 |
 
 > 🧬 内核固定到 [`Evergo-Mainline/linux_evergo`](https://github.com/Evergo-Mainline/linux_evergo)
 > 的验证过的提交（见 [build.sh](build.sh) 里的 `KERNEL_COMMIT`），保证可复现。
@@ -214,10 +232,10 @@ out/userdata.simg      # rootfs 镜像
 
 GitHub Actions 全自动：
 
-1. `plan` —— 计算镜像矩阵；
-2. `boot / kernel + DTBs` —— **只编译一次内核**，再生成 6 GiB / 8 GiB 两份 DTB 对应的 boot 镜像；
-3. `rootfs` —— 按发行版/edition 并行 debootstrap；
-4. `release` —— 发布 `build-<N>` Release 与 artifacts。
+1. `plan` —— 静态校验脚本并计算 distro/edition 矩阵（无内存变体）；
+2. `kernel` —— `KERNEL_ONLY=1` 只编译一次内核，产出 `Image` + `evergo.dtb`；
+3. `rootfs` —— 各发行版/edition 并行 `ROOTFS_ONLY=1` 构建 rootfs（Ubuntu desktop 自动构建相机用户态）；
+4. `release` —— 汇总产物、过滤 >2 GiB 文件、生成 `SHA256SUMS`，统一发布 `build-<N>` Release。
 
 ---
 
@@ -255,10 +273,10 @@ evergo-info            # 一屏系统概览
 
 ## ⚠️ 警告
 
-> 🗑️ **会清空 Android 数据**：刷入会破坏 userdata（FBE 加密，主线 Linux 无法读取）。
-> 回到 Android：`fastboot --set-active=a`，但 Android 会要求重新格式化数据分区。
-> 想同时保留 Android 与 Linux？见 **[Android + Linux 双系统](docs/DUAL-BOOT.md)**（需用 `parted`
-> 重新切分 userdata 并分别部署 `ubuntu`/`esp`，Android 数据仍需备份重建）。
+> 🗑️ **注意数据安全**：按 **[Android + Linux 双系统](docs/DUAL-BOOT.md)** 重新分区会改动/清空
+> `userdata` 区域，请先备份 Android 数据；旧单系统刷法会直接覆盖整个 userdata（FBE 加密，主线 Linux
+> 无法读取）。UEFI 菜单可切回 `Android (Slot A)`，或 `fastboot --set-active=a` 后重启；Android 可能需要
+> 重新格式化数据分区。
 
 > 🚫 **非官方支持**：本项目与小米、联发科无关，刷机风险自负。
 

@@ -70,15 +70,17 @@ blank/unblank（电源键）的 DRM 提交超时，与负载无关。
 曾在 `mtk_crtc_atomic_begin` 提前完成 CRTC 事件，结果 blank 提交直接卡死，
 31 s 后被硬件看门狗复位，已回退，该问题保留为 Known Issue。
 
-## 刷机
+## 部署
 
-```
-fastboot flash boot_a boot.img
-fastboot flash boot_b boot.img
-fastboot flash boot   boot.img
-fastboot -S 200M flash userdata userdata.simg
-fastboot reboot
-```
+当前镜像采用 **UEFI + ESP + 外部 DTB** 启动，并支持 Android 双系统：
+
+1. `evergo-uefi-port` 的 `boot-uefi-v*.img` 通过 `fastboot flash boot_b` 写入 B 槽；
+2. `out/Image` 与 `out/evergo.dtb` 复制到 ESP `/linux/`；
+3. `out/rootfs.simg`（或解压后的 `rootfs.img`）写入 `ubuntu` 分区（`/dev/sdc60`）；
+4. UEFI 菜单选择 `Evergo Linux`。
+
+完整分区、ESP 与槽切换命令见 [DUAL-BOOT.md](DUAL-BOOT.md)；旧的 LK 单系统
+`fastboot flash boot_a/boot_b/userdata` 流程已退役。
 
 ## 已知风险清单
 

@@ -1,19 +1,18 @@
 name: 🏗️ build evergo images
 
-# Builds and publishes the images users flash:
-#   boot-<distro>[-desktop]-<ram>gib.img          kernel + initramfs that mounts userdata
-#   userdata-<distro>[-desktop]-<ram>gib.simg     the distribution, grown on first boot
+# Builds and publishes the UEFI kernel artifacts and per-distribution rootfs images:
+#   Image / evergo.dtb                         kernel + external DTB for ESP /linux/
+#   rootfs-<distro>[-<edition>].simg/.img.gz   ext4 rootfs (LABEL=evergo)
 #
-# The kernel is compiled ONCE (job "boot"), then the 8 GiB boot image is produced by
-# rerunning build.sh with RAM_GIB=8, which only regenerates the DTB and relinks the
-# Image with the new embedded DTB.  The boot job does not build any distribution
-# rootfs: the initramfs only needs e2fsck/resize2fs for the first-boot grow, so it
-# uses a small Alpine minirootfs + e2fsprogs.  Every distro job reuses boot.img.
+# The kernel job compiles once (KERNEL_ONLY=1, Alpine minirootfs for e2fsck/resize2fs)
+# and uploads Image + evergo.dtb.  Rootfs jobs run independently with ROOTFS_ONLY=1;
+# there are no RAM variants because the same Image/DTB boots 4/6/8 GiB units (UEFI
+# merges the actual memory layout).  Ubuntu desktop automatically builds camera
+# userland (libcamera + PipeWire SPA + Snapshot helper).
 #
-# Editions: "minimal" (the current images) and "desktop" (full ubuntu-desktop, GNOME +
-# Chinese, snap-ready support).  Desktop root filesystems are much bigger than 2 GiB, which
-# is the per-asset limit of a GitHub release; those userdata images are therefore only
-# attached to the workflow run artifacts and skipped in the release.
+# Release assets: files <= 2 GiB are attached by the single release job; larger rootfs
+# images remain in workflow artifacts.  UEFI boot_b comes from evergo-uefi-port; see
+# docs/DUAL-BOOT.md.
 
 on:
   push:
@@ -30,30 +29,26 @@ on:
         options: [arch, debian, ubuntu, fedora, all]
         default: 'all'
         required: true
-      ram_gib:
-        description: 'RAM size (6 or 8; "all" builds both)'
-        type: choice
-        options: ['6', '8', 'all']
-        default: 'all'
-        required: true
       edition:
-        description: 'image edition (desktop = full ubuntu-desktop GNOME + zh_CN, snap-ready)'
+        description: 'image edition (graphical editions are Ubuntu-only)'
         type: choice
         options: [minimal, desktop, xfce, phosh, both, all]
         default: 'both'
         required: true
       panel:
-        description: 'panel compatible, or "auto" to let the kernel identify it'
+        description: 'panel compatible, or "auto" to let the kernel/UEFI identify it'
         default: 'auto'
         required: true
       rootfs_mb:
-        description: 'size of the rootfs image in MiB (desktop always uses 12288)'
+        description: 'size of the minimal rootfs image in MiB (other editions have defaults)'
         default: '6144'
         required: true
 
 env:
   PANEL: ${{ github.event.inputs.panel || 'auto' }}
-  ROOTFS_MB: ${{ github.event.inputs.rootfs_mb || '6144' }}
+  # Empty means build.sh uses its per-edition default (minimal 6144, xfce 8192,
+  # phosh 10240, desktop 12288).
+  ROOTFS_MB: ${{ github.event.inputs.rootfs_mb || '' }}
   CCACHE_DIR: ${{ github.workspace }}/.ccache
 
 concurrency:
@@ -67,56 +62,53 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     outputs:
-      boots: ${{ steps.plan.outputs.boots }}
       rootfs: ${{ steps.plan.outputs.rootfs }}
     steps:
+      - uses: actions/checkout@v4
+
+      - name: validate shell/python scripts
+        run: |
+          set -e
+          for f in build.sh scripts/*.sh; do bash -n "$f"; done
+          python3 -m py_compile scripts/*.py
+
       - id: plan
         run: |
           distro="${{ github.event.inputs.distro || 'all' }}"
-          ram="${{ github.event.inputs.ram_gib || 'all' }}"
           edition="${{ github.event.inputs.edition || 'both' }}"
           [ "$distro" = "all" ] && distros="arch debian ubuntu fedora" || distros="$distro"
-          [ "$ram"    = "all" ] && rams="6 8"                              || rams="$ram"
-
-          boots=""
-          for r in $rams; do
-            [ -n "$boots" ] && boots="$boots,"
-            boots="$boots{\"ram\":\"$r\"}"
-          done
-          echo "boots={\"include\":[$boots]}" >> "$GITHUB_OUTPUT"
-
-          rootfs=""
-          add() {
-            [ -n "$rootfs" ] && rootfs="$rootfs,"
-            rootfs="$rootfs{\"distro\":\"$1\",\"ram\":\"$2\",\"edition\":\"$3\"}"
-          }
           case "$edition" in
             minimal) editions="minimal" ;;
             desktop) editions="desktop" ;;
-            xfce)    editions="xfce" ;;
-            phosh)   editions="phosh" ;;
-            all)     editions="minimal desktop xfce phosh" ;;
-            *)       editions="minimal desktop" ;;
+            xfce) editions="xfce" ;;
+            phosh) editions="phosh" ;;
+            all) editions="minimal desktop xfce phosh" ;;
+            both|*) editions="minimal desktop" ;;
           esac
+          rootfs=""
+          add() {
+            [ -n "$rootfs" ] && rootfs="$rootfs,"
+            rootfs="$rootfs{\"distro\":\"$1\",\"edition\":\"$2\"}"
+          }
           for e in $editions; do
             for d in $distros; do
-              # the graphical editions are Ubuntu-only for now
+              # Graphical editions are Ubuntu-only for now.
               [ "$e" != "minimal" ] && [ "$d" != "ubuntu" ] && continue
-              for r in $rams; do add "$d" "$r" "$e"; done
+              add "$d" "$e"
             done
           done
+          [ -n "$rootfs" ] || {
+            echo "::error::no distro/edition combination selected (graphical editions are Ubuntu-only)"
+            exit 1
+          }
           echo "rootfs={\"include\":[$rootfs]}" >> "$GITHUB_OUTPUT"
-          echo "boots: $boots"
           echo "rootfs: $rootfs"
 
-  # One kernel build; the 8 GiB boot image is produced by re-running the same
-  # build with a different DTB memory node, which only relinks the Image with the
-  # new embedded DTB instead of recompiling the kernel.
-  boot:
+  kernel:
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 240
-    name: boot / kernel + DTBs
+    name: kernel / Image + evergo.dtb
     steps:
       - uses: actions/checkout@v4
 
@@ -130,31 +122,19 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-            ccache bc bison flex libssl-dev libelf-dev libncurses-dev \
-            cpio gzip xz-utils zstd p7zip-full python3 device-tree-compiler patch \
-            debootstrap \
-            e2fsprogs qemu-user-static android-sdk-libsparse-utils
+            make binutils ccache bc bison flex libssl-dev libelf-dev libncurses-dev \
+            cpio gzip xz-utils zstd python3 device-tree-compiler \
+            e2fsprogs qemu-user-static curl ca-certificates
           aarch64-linux-gnu-gcc --version | head -1
           qemu-aarch64-static --version | head -1
-
-      - name: validate shell scripts
-        run: |
-          set -e
-          for f in build.sh scripts/*.sh; do bash -n "$f"; done
 
       - name: restore ccache
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          # A unique key every run means the post-job save always fires; the
-          # old scheme hashed build.sh and evergo.config, so any edit produced
-          # a key that had never been saved ("Cache not found for input keys")
-          # and the kernel was recompiled from scratch every time.
-          # Restores prefer the newest cache built from the same config, then
-          # fall back to any evergo cache.
-          key: evergo-ccache-${{ hashFiles('config/evergo.config') }}-${{ github.run_id }}
+          key: evergo-ccache-${{ hashFiles('config/evergo.config', 'build.sh') }}-${{ github.run_id }}
           restore-keys: |
-            evergo-ccache-${{ hashFiles('config/evergo.config') }}-
+            evergo-ccache-${{ hashFiles('config/evergo.config', 'build.sh') }}-
             evergo-ccache-
 
       - name: prepare initramfs bootstrap rootfs (Alpine + e2fsprogs)
@@ -170,59 +150,54 @@ jobs:
           echo "https://mirrors.tuna.tsinghua.edu.cn/alpine/latest-stable/main" | sudo tee rootfs-alpine/etc/apk/repositories
           sudo cp /etc/resolv.conf rootfs-alpine/etc/resolv.conf
           sudo chroot rootfs-alpine /usr/bin/qemu-aarch64-static /bin/sh -c 'apk add --no-cache e2fsprogs e2fsprogs-extra'
-          sudo find rootfs-alpine -maxdepth 3 \( -name e2fsck -o -name resize2fs \) -printf '%p\n'
+          sudo find rootfs-alpine -maxdepth 4 \( -name e2fsck -o -name resize2fs \) -printf '%p\n'
 
-      - name: build kernel + boot image (single image for 4/6/8 GiB)
+      - name: build Image + evergo.dtb
         run: |
           chmod +x build.sh scripts/*.sh
           sudo -E env "PATH=$PATH" "HOME=$HOME" "CCACHE_DIR=$CCACHE_DIR" \
             "KERNEL_ONLY=1" \
             "INITRAMFS_ROOTFS=$PWD/rootfs-alpine" \
-            "RAM_GIB=8" \
             "PANEL=$PANEL" ./build.sh
-          mkdir -p boot
-          cp out/boot.img boot/boot.img
-          cp out/boot.img boot/boot-6gib.img
-          cp out/boot.img boot/boot-8gib.img
-          ls -l boot/
+          mkdir -p kernel
+          cp out/Image kernel/Image
+          cp out/evergo.dtb kernel/evergo.dtb
+          ls -l kernel/
 
-      - name: verify snap (squashfs) support in the kernel config
+      - name: verify kernel config + artifacts
         run: |
           set -e
-          cfg=$(find out -name .config -path '*kernel*' | head -1)
-          [ -n "$cfg" ] || cfg=$(find out -name .config | head -1)
+          cfg=$(find out -name .config | head -1)
+          [ -n "$cfg" ] || { echo "kernel .config missing"; exit 1; }
           for opt in SQUASHFS_XZ SQUASHFS_ZSTD SQUASHFS_LZ4 SQUASHFS_LZO; do
             grep -q "^CONFIG_$opt=y" "$cfg" || { echo "missing CONFIG_$opt in $cfg"; exit 1; }
             echo "CONFIG_$opt=y"
+          done
+          test -s kernel/Image
+          test -s kernel/evergo.dtb
+          for node in s5kjn1 imx355 ov16a1q; do
+            grep -aq "$node" kernel/evergo.dtb || { echo "camera node $node missing"; exit 1; }
           done
 
       - name: ccache stats
         if: always()
         run: ccache -s || sudo ccache -s || true
 
-      - name: upload 6 GiB boot image artifact
+      - name: upload kernel artifact
         uses: actions/upload-artifact@v4
         with:
-          name: evergo-boot-6gib
-          path: boot/boot-6gib.img
+          name: evergo-kernel
+          path: kernel/*
           retention-days: 14
 
-      - name: upload 8 GiB boot image artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: evergo-boot-8gib
-          path: boot/boot-8gib.img
-          retention-days: 14
-
-  # One rootfs per distribution/edition; the kernel comes from the boot job.
-  distro:
-    needs: [plan, boot]
+  rootfs:
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.rootfs) }}
-    name: ${{ matrix.distro }}${{ matrix.edition != 'minimal' && format(' ({0})', matrix.edition) || '' }} / ${{ matrix.ram }} GiB
+    name: ${{ matrix.distro }}${{ matrix.edition != 'minimal' && format(' ({0})', matrix.edition) || '' }} / rootfs
     steps:
       - uses: actions/checkout@v4
 
@@ -236,75 +211,89 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-            ccache bc bison flex libssl-dev libelf-dev libncurses-dev \
-            cpio gzip xz-utils zstd p7zip-full python3 device-tree-compiler patch \
-            debootstrap \
-            e2fsprogs qemu-user-static android-sdk-libsparse-utils
+            ca-certificates curl gzip xz-utils zstd bzip2 unzip cpio file \
+            python3 openssl debootstrap e2fsprogs qemu-user-static \
+            android-sdk-libsparse-utils
           mke2fs -V 2>&1 | head -1
           qemu-aarch64-static --version | head -1
 
-      - name: download prebuilt boot image
-        uses: actions/download-artifact@v4
-        with:
-          name: evergo-boot-${{ matrix.ram }}gib
-          path: prebuilt
-
-      - name: build rootfs + userdata (kernel reused)
+      - name: build rootfs images
         run: |
           set -e
-          rm=12288
-          if [ "${{ matrix.edition }}" = minimal ]; then rm="$ROOTFS_MB"; fi
-          if [ "${{ matrix.edition }}" = xfce ]; then rm=8192; fi
-          if [ "${{ matrix.edition }}" = phosh ]; then rm=10240; fi
+          # rootfs_mb only overrides the minimal image; graphical editions keep
+          # build.sh's per-edition defaults (xfce 8192 / phosh 10240 / desktop 12288).
+          rm_mb=""
+          if [ "${{ matrix.edition }}" = minimal ]; then
+            rm_mb="$ROOTFS_MB"
+          fi
           chmod +x build.sh scripts/*.sh
           sudo -E env "PATH=$PATH" "HOME=$HOME" \
             "DISTRO=${{ matrix.distro }}" \
             "EDITION=${{ matrix.edition }}" \
-            "RAM_GIB=${{ matrix.ram }}" \
-            "PANEL=$PANEL" "ROOTFS_MB=$rm" \
-            "BOOT_IMG=$PWD/prebuilt/boot-${{ matrix.ram }}gib.img" ./build.sh
+            "PANEL=$PANEL" \
+            "ROOTFS_MB=$rm_mb" \
+            "ROOTFS_ONLY=1" ./build.sh
 
-      - name: rename artifacts
+      - name: stage artifacts
         run: |
           set -e
-          d="${{ matrix.distro }}"; r="${{ matrix.ram }}"; e="${{ matrix.edition }}"
-          suffix="${d}-${r}gib"
-          [ "$e" != minimal ] && suffix="${d}-${e}-${r}gib"
-          rm -rf stage dist && mkdir -p stage dist
-          cp out/boot.img      "stage/boot-${suffix}.img"
-          cp out/userdata.simg "stage/userdata-${suffix}.simg"
-          SZ=$(stat -c%s "stage/userdata-${suffix}.simg")
-          echo "userdata-${suffix}.simg = $SZ bytes"
-          if [ "$SZ" -le 2147483648 ]; then
-              cp stage/* dist/
-          else
-              # GitHub release assets are capped at 2 GiB; keep the big userdata in the
-              # workflow artifact only and publish just the boot image in the release.
-              echo "::warning::userdata-${suffix}.simg is $SZ bytes (>2 GiB), skipping the release asset (use the workflow artifact)"
-              cp "stage/boot-${suffix}.img" dist/
-          fi
-          (cd stage && sha256sum * > "SHA256SUM-${suffix}.txt")
-          cp "stage/SHA256SUM-${suffix}.txt" dist/
-          ls -l stage/ dist/ || true
-          echo "--- userdata is ext4? ---"
-          file out/userdata.img || true
-          dumpe2fs -h out/userdata.img 2>/dev/null | grep -E "volume name|Block count|Inode count" || true
+          d="${{ matrix.distro }}"; e="${{ matrix.edition }}"
+          suffix="$d"
+          [ "$e" != minimal ] && suffix="$d-$e"
+          rm -rf stage; mkdir -p stage
+          cp "out/rootfs.simg"  "stage/rootfs-${suffix}.simg"
+          cp "out/rootfs.img.gz" "stage/rootfs-${suffix}.img.gz"
+          echo "--- rootfs is ext4? ---"
+          file out/rootfs.img || true
+          dumpe2fs -h out/rootfs.img 2>/dev/null | grep -E "volume name|Block count|Inode count" || true
+          ls -l stage/
 
-      - name: upload build artifacts
+      - name: upload rootfs artifact
         uses: actions/upload-artifact@v4
         with:
-          name: evergo-${{ matrix.distro }}${{ matrix.edition != 'minimal' && format('-{0}', matrix.edition) || '' }}-${{ matrix.ram }}gib
+          name: evergo-rootfs-${{ matrix.distro }}${{ matrix.edition != 'minimal' && format('-{0}', matrix.edition) || '' }}
           path: stage/*
           retention-days: 14
 
+  release:
+    needs: [plan, kernel, rootfs]
+    if: ${{ !cancelled() && needs.kernel.result == 'success' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-24.04
+    name: release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: evergo-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: prepare release assets
+        run: |
+          set -e
+          mkdir -p release
+          for f in release-assets/*; do
+            [ -f "$f" ] || continue
+            sz=$(stat -c%s "$f")
+            name=$(basename "$f")
+            if [ "$sz" -le 2147483648 ]; then
+              cp "$f" "release/$name"
+            else
+              echo "::warning::$name is $sz bytes (>2 GiB), skipping release asset (use workflow artifact)"
+            fi
+          done
+          ( cd release && sha256sum * > SHA256SUMS )
+          ls -l release/
+
       - name: publish release
-        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: evergo build ${{ github.run_number }}
           body_path: .github/release-notes.md
-          files: dist/*
+          files: release/*
           fail_on_unmatched_files: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

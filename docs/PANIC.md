@@ -66,12 +66,12 @@ Kernel panic - not syncing: SP/PC alignment exception: Fatal exception in interr
 ## 下一步排查建议
 
 1. **关掉 WiFi/CONN 复测**：`systemctl stop evergo-wmt`，`modprobe -r` gen4m 相关
-   模块（或干脆用一个不带 `wmt-init` 的 boot.img），再跑同样的 dpkg 负载几小时。
+   模块（或测试时临时移除 rootfs 里的 `wmt-init` / 禁用服务），再跑同样的 dpkg 负载几小时。
    若不再崩，重点查 CONN/gen4m 的 DMA/EMI 窗口是否有越界写（EMI 5 MiB @0xbf000000、
    WiFi 6 MiB @0xbe000000，都是 `no-map` 的 reserved-memory，理论上是安全的，
    但固件 DMA 不一定遵守）。
-2. **复测 8 GiB 变体**：`boot-*-8gib.img` 的 DTB memory 节点与 6 GiB 不同，若 8 GiB
-   镜像在 6 GiB 机上反而稳定/相反，说明是 memory/EMI 布局问题。
+2. **复测不同内存配置**：当前构建已无 6/8 GiB 变体（UEFI 将实际 `memory` / `reserved-memory`
+   合并进外部 DTB）；如在不同 RAM 设备或旧构建上对比，可帮助判断是否为 memory/EMI 布局问题。
 3. **memtester**：`apt install memtester && memtester 4G 1` 跑几轮，排除 DDR 本身
    marginal 的可能（老机器 + 之前的 ext4 报错也要留意）。
 4. 复现后立刻 `./scripts/read-expdb.sh` 拿 trace；如果是内核 bug，把 trace 贴回上游
@@ -135,7 +135,7 @@ systemd-run --unit=desktop-install --collect --no-block \
 
 1. 镜像自带 `evergo-swapfile.service`（RAM < 7 GiB 时首次启动建 3 GiB swap），降低内存压力。
 2. 本机实测 **bootargs 加 `mem=4G`** 限制可用内存后稳定性明显改善（可用 ~3.7 GiB）；
-   这是一个取舍，是否默认开启见 `build.sh` 的 `BOOTARGS`。
+   这是一个取舍，当前 `build.sh` 不再覆盖 DTS 的 bootargs，如需实验请在 DTS 的 `bootargs` 中临时添加。
 3. 装桌面用 CI 的 desktop 镜像 / 离线 chroot 装好再刷，不要在手机上跑
    `apt install ubuntu-desktop`（那是最容易触发 panic 的场景）。
 4. 想彻底确认硬件：刷回官方系统在同样负载下跑内存测试；官方系统也报错就是硬件问题
@@ -143,18 +143,18 @@ systemd-run --unit=desktop-install --collect --no-block \
 
 ### 与 `构建` 相关的一个 bug（已修）
 
-boot job 之前用默认 `DISTRO=arch` 跑了一遍完整 rootfs，导致每次“内核构建”日志里都在编
+早期 boot job 用默认 `DISTRO=arch` 跑了一遍完整 rootfs，导致每次“内核构建”日志里都在编
 Arch。现在 `KERNEL_ONLY=1` 会在 `rootfs` 段之前直接跳过所有发行版 rootfs，日志会出现
-`kernel-only build: distribution rootfs + userdata skipped`；CI run 50 的 `boot / 6 GiB`
-和 `boot / 8 GiB` 已验证不再编任何发行版。
+`kernel-only build: distribution rootfs skipped`；CI 的 `kernel` job 只构建 `Image` + `evergo.dtb`，
+不再编任何发行版 rootfs。
 
 
 ### build-51..53 的 4 GiB 上限是个意外（已在下一个提交撤回）
 
 `mem=4G` 原本只是本机稳定性实验，但它在修 gdm 符号链接的提交（5438501）里被
 `git add build.sh` 一起带进了仓库，于是 build-51/52/53 产出的所有镜像都被限制到
-3.8 GiB（`/proc/cmdline` 里有 `mem=4G`）。已撤回，镜像恢复 6 GiB；如果以后想再压内存，
-在 `build.sh` 的 BOOTARGS 里加回 `mem=4G` 即可（代价是可用 3.8 GiB）。
+3.8 GiB（`/proc/cmdline` 里有 `mem=4G`）。已撤回，镜像恢复 6 GiB；当前 `build.sh` 不再改写
+DTS 的 bootargs，如果以后想再压内存，需要在 DTS `bootargs` 里临时加 `mem=4G`（代价是可用 3.8 GiB）。
 
 ## 2026-11-03：GPU/BT 修好后仍然存在的 slab/写回 oops
 
@@ -181,7 +181,7 @@ Arch。现在 `KERNEL_ONLY=1` 会在 `rootfs` 段之前直接跳过所有发行�
   内存管理/块层问题**（或本 port 的 trigger）。当前 kernel 仓库没有 7.3-rc5/稳定版
   tag，要根治需要把整个 MT6833 port rebase 到更新的 mainline，或继续 backport
   具体修复。
-* 临时缓解可试 `mem=4G`/`mem=5G` 限制内存压力（构建脚本 BOOTARGS 加回即可）。
+* 临时缓解可试 `mem=4G`/`mem=5G` 限制内存压力（在 DTS `bootargs` 中临时添加即可）。
 
 
 ## 2026-11：内存压力 panic 根因找到并修复（内核 12717b45）

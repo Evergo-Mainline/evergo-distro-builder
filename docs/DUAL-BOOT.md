@@ -7,8 +7,8 @@
 
 本文以 **当前验证机的真实分区表和 UEFI 启动链** 为准，重点说明如何用 `parted` 重新切分
 `userdata` 空间、部署独立 Linux 分区与 ESP，以及 Android/Linux 之间的切换和恢复。
-单系统（Linux 直接占用整个 `userdata`）的旧流程见 [TUTORIAL.md](TUTORIAL.md) 与
-[BUILDING.md](BUILDING.md)。
+旧 LK 单系统（Linux 直接占用整个 `userdata`）的构建/刷写流程已退役，本文 §8 说明如何从旧单系统
+迁移；构建与环境变量说明见 [BUILDING.md](BUILDING.md)，部署后的日常使用见 [TUTORIAL.md](TUTORIAL.md)。
 
 ## 目录
 
@@ -58,8 +58,8 @@ LK → boot_b (UEFI 预启动) → UEFI BDS 菜单
   UEFI 的 `EvergoAndroidBoot` 会校验 CRC、把 A 槽优先级设为 15、清掉旧 BCB，然后复位交给 LK；
   该分区低于 GPT 的 `FirstUsableLBA=34`（`misc` 在 LBA 8..135），UEFI 直接解析整盘 GPT 定位它。
 
-> ⚠️ 不要把 `evergo-distro-builder` 传统产物 `out/boot.img` 刷进 `boot_b`：那是旧的 **LK 单系统**
-> boot image，不是 UEFI 预启动镜像。双系统需要的是 `~/evergo-uefi-port` 构建/打包出来的
+> ⚠️ 不要把旧版 `evergo-distro-builder` 的传统 LK `boot.img` 刷进 `boot_b`：当前仓库已退役该
+> 构建路径，它也不是 UEFI 预启动镜像。双系统需要的是 `~/evergo-uefi-port` 构建/打包出来的
 > `boot-uefi-v*.img`（包含 `EvergoAndroidBoot` 的版本建议 v72 或更新）。
 
 ---
@@ -321,65 +321,68 @@ sgdisk --print /dev/block/sdc
 
 ### 5.2 写入 Ubuntu rootfs 到 `ubuntu` 分区
 
-`evergo-distro-builder` 的 `out/userdata.img`（或 `.img.gz` 解压后）是 ext4 原始镜像，
-写入 64 GiB 的 `ubuntu` 分区后扩容到分区大小：
+`evergo-distro-builder` 的 `out/rootfs.simg`（或 `out/rootfs.img.gz` 解压后）是 ext4 原始镜像
+（`LABEL=evergo`），写入 64 GiB 的 `ubuntu` 分区后首次启动会自动扩容到分区大小：
 
 ```sh
-# 宿主机：准备 raw rootfs（如果只有 userdata.img.gz）
-gunzip -c userdata-ubuntu-desktop-8gib.img.gz > userdata.img
-# 如果是 sparse .simg，先在宿主机转 raw： simg2img userdata.simg userdata.img
+# 宿主机：准备 raw rootfs（二选一）
+# A. Release 里下载的是 rootfs-<distro>[-<edition>].img.gz：
+gunzip -c rootfs-ubuntu-desktop.img.gz > rootfs.img
+# B. 或者在仓库/CI 产物里拿 sparse 镜像，在宿主机转 raw：
+#    simg2img rootfs-ubuntu-desktop.simg rootfs.img
 
 # 方案 A（推荐）：宿主机压缩后推到 TWRP /tmp，由设备端解压流式写入
 # 桌面镜像解压后约 12 GiB，不要假设 TWRP 的 /tmp（RAM）能放下 raw 文件！
-gzip -1 -c userdata.img > userdata.img.gz
-adb push userdata.img.gz /tmp/userdata.img.gz
+gzip -1 -c rootfs.img > rootfs.img.gz
+adb push rootfs.img.gz /tmp/rootfs.img.gz
 adb shell 'ls -l /dev/block/sdc60 /dev/block/by-name/ubuntu 2>/dev/null'
-adb shell 'gzip -dc /tmp/userdata.img.gz | dd of=/dev/block/sdc60 bs=8M conv=fsync'
+adb shell 'gzip -dc /tmp/rootfs.img.gz | dd of=/dev/block/sdc60 bs=8M conv=fsync'
 # 或者方案 B：不落盘到设备，直接把宿主机文件流进 adb shell
-# adb shell 'dd of=/dev/block/sdc60 bs=8M conv=fsync' < userdata.img
+# adb shell 'dd of=/dev/block/sdc60 bs=8M conv=fsync' < rootfs.img
 
 adb shell 'sync'
 adb shell 'e2fsck -fy /dev/block/sdc60'
+# 可选：写入后立即扩到分区大小；不执行的话首次启动 initramfs 也会自动扩容
 adb shell 'resize2fs /dev/block/sdc60'
 ```
 
 说明：
 
-- **不要**把 `userdata.img` 刷到 `userdata` 分区（`fastboot flash userdata` 是旧单系统做法）；
+- **不要**把 rootfs 镜像刷到 `userdata` 分区（`fastboot flash userdata` 是旧单系统做法）；
   这里必须写到 `ubuntu` 分区（当前是 `/dev/sdc60`）。
-- rootfs 镜像大小必须 ≤ 64 GiB；builder 的 minimal 默认 6 GiB、desktop 默认 12 GiB，均能放下，
-  `resize2fs` 会扩到约 64 GiB 分区边界。
+- rootfs 镜像大小必须 ≤ 64 GiB；builder 的 minimal 默认 6 GiB、xfce 8 GiB、phosh 10 GiB、
+  desktop 12 GiB，均能放下，`resize2fs` 会扩到约 64 GiB 分区边界。
 - 如果 TWRP 没有 `gzip`/`resize2fs`/`e2fsck`，可以在宿主机解压后用方案 B 流式写入，或写完镜像后
   在临时 Linux 救援环境执行 `e2fsck -fy` + `resize2fs`；不要在挂载状态下操作。
-- 如果 rootfs 镜像里没有 `/etc/fstab`，在首次启动前从恢复环境挂载 `ubuntu` 分区并创建它。
+- 当前 builder 生成的 rootfs 已包含正确的 `/etc/fstab`（`LABEL=evergo`），不需要手工编辑。
 
-### 5.3 修改 rootfs 的 `/etc/fstab` 与 initramfs
+### 5.3 rootfs 的 `/etc/fstab` 与 initramfs（当前 builder 已支持）
 
-把 `ubuntu` 分区挂到临时挂载点（TWRP 下 `/mnt/root`，Linux 救援环境任意目录），编辑
-`/etc/fstab`，把根挂载项改为按分区标签挂载：
+当前 `build.sh` 生成的 rootfs 会在 overlay 之后重写 `/etc/fstab`，根挂载项为：
 
 ```text
-PARTLABEL=ubuntu  /  ext4  defaults,noatime  0 1
-proc        /proc  proc  defaults          0 0
-sysfs       /sys   sysfs defaults          0 0
-devtmpfs    /dev   devtmpfs defaults          0 0
+LABEL=evergo  /  ext4  defaults,noatime  0 1
+proc          /proc  proc  defaults          0 0
+sysfs         /sys   sysfs defaults          0 0
+devtmpfs      /dev   devtmpfs defaults       0 0
 ```
 
-> builder 的默认 rootfs overlay 里写的是单系统的 `/dev/loop0`；双系统必须改成上面的
-> `PARTLABEL=ubuntu`（或 `/dev/sdc60`），否则 systemd 重新挂载根分区会失败。
+mke2fs 创建镜像时使用 `-L evergo`，所以这个 fstab 对双系统 `ubuntu` 分区和旧单系统 loop0
+回退路径都成立（也可以用 `PARTLABEL=ubuntu`，当前根文件系统两种标签都一致）。
 
-**initramfs 也必须适配独立分区**：
+当前 `build.sh` 生成的 initramfs 已适配双系统：
 
-- 旧单系统 initramfs 按固定偏移 `0x304000000` 把整个 `/dev/sdc` 当 `loop0` 挂载；这在双系统里
-  挂到的是 `userdata` 开头，不是 `ubuntu` 分区，**不能直接开机**。
-- 双系统 initramfs 应优先选择 `/dev/sdc60`（或 `blkid -L evergo` / `findfs PARTLABEL=ubuntu`），
-  只在找不到该分区时才回退旧的 `loop0` 偏移路径；当前验证机使用支持 `/dev/sdc60` 和
-  `evergo.shrink=` 的 initramfs（见 `~/linux/MAINLINE-WORKLOG.md` 阶段 E）。
-- 根分区的首次扩容只能 `resize2fs` 到 `blockdev --getsize64 "$ROOTDEV"`（即 `ubuntu` 分区大小），
-  不要试图扩到整个 `/dev/sdc`。
-- **当前仓库 `build.sh` 默认生成的 initramfs 仍按旧 `loop0` 偏移挂载**，不包含独立分区优先逻辑；
-  使用它构建的镜像直接按本文部署会找不到根文件系统。双系统必须先把 initramfs 改成优先
-  `/dev/sdc60` / `PARTLABEL=ubuntu` 再重编 `Image`，或使用已经验证过的 initramfs/Image。
+- 优先读 `/proc/cmdline` 的 `root=`（如果指向存在的块设备）；
+- 否则依次探测 `/dev/sdc60`、`/dev/sda60`、`/dev/sdb60`、`/dev/sdd60`、
+  `/dev/disk/by-partlabel/ubuntu`；
+- 找不到独立分区时才回退旧的 `losetup -o 0x304000000 /dev/loop0 /dev/sdc` 单系统路径；
+- 首次启动 `resize2fs` 的是所选根设备（双系统即 `ubuntu` 分区本身），不会扩到整个 `/dev/sdc`；
+- 支持内核命令行 `evergo.shrink=<size>`：挂载前执行 `e2fsck -fy` + `resize2fs <rootdev> <size>`，
+  用于旧单系统迁移时离线缩容（见 §8）。
+
+> 只有用**旧版本** builder 构建的 rootfs/Image 才需要手工改 fstab/initramfs；当前仓库构建的产物
+> 无需再修改 §5.3。
+
 
 ### 5.4 格式化 ESP 并放入 Linux 内核/DTB
 
@@ -393,9 +396,10 @@ mkdir -p /mnt/esp
 mount /dev/disk/by-partlabel/esp /mnt/esp
 mkdir -p /mnt/esp/linux
 
-# 必须是当前主线内核的 EFI stub Image 和外部 DTB（不是 builder 的 boot.img）
-cp /path/to/Image                 /mnt/esp/linux/Image
-cp /path/to/mt6833-xiaomi-evergo.dtb /mnt/esp/linux/evergo.dtb
+# 必须是当前主线内核的 EFI stub Image 和外部 DTB（不是旧 LK 的 boot.img）
+# builder 构建后可直接复制 out/esp/linux/ 下的文件：
+cp /path/to/evergo-distro-builder/out/esp/linux/Image      /mnt/esp/linux/Image
+cp /path/to/evergo-distro-builder/out/esp/linux/evergo.dtb /mnt/esp/linux/evergo.dtb
 sync
 umount /mnt/esp
 ```
@@ -404,16 +408,15 @@ umount /mnt/esp
 
 ```text
 ESP (FAT32, LABEL=ESP):
-├─ /linux/Image          ← EFI stub 内核（含 initramfs；不是 Android boot.img）
-├─ /linux/evergo.dtb     ← mt6833-xiaomi-evergo.dtb（由 UEFI 合并 LK memory/reserved/panel）
+├─ /linux/Image          ← EFI stub 内核（含支持 /dev/sdc60 的 initramfs）
+├─ /linux/evergo.dtb     ← builder 的 out/evergo.dtb（由 UEFI 合并 LK memory/reserved/panel）
 └─ /EFI/UniXNU/...       ← 可选，仅 UniXNU 菜单需要
 ```
 
 - `Image` 与 `evergo.dtb` **必须成对更新**；UEFI 会读取外部 DTB，再将 LK 的 `/memory`、
   `/reserved-memory` 和 `/chosen/evergo,lcm` 合并进去。只换 `Image` 不换 DTB（或反之）会导致
   内存/面板/触控异常。
-- `Image` 需要支持 UEFI 外部 DTB 启动的当前内核（内置 initramfs 必须支持 §5.3 的 `/dev/sdc60`
-  逻辑）；旧的内嵌 DTB 内核不要用于此布局。
+- `Image` 需要支持 UEFI 外部 DTB 启动的当前内核；旧的内嵌 DTB 内核不要用于此布局。
 - 如果 TWRP 里没有 `mkfs.vfat`，可以在 Linux 救援环境中格式化；或者把 ESP 格式化为标准
   FAT32 后在 Linux 下挂载写入。ESP 不要放超过 1 GiB 的文件。
 
@@ -540,8 +543,8 @@ adb shell 'reboot'
 ```sh
 mkdir -p /mnt/esp
 mount /dev/disk/by-partlabel/esp /mnt/esp
-cp /path/to/new/Image                 /mnt/esp/linux/Image
-cp /path/to/new/mt6833-xiaomi-evergo.dtb /mnt/esp/linux/evergo.dtb
+cp /path/to/evergo-distro-builder/out/esp/linux/Image      /mnt/esp/linux/Image
+cp /path/to/evergo-distro-builder/out/esp/linux/evergo.dtb /mnt/esp/linux/evergo.dtb
 sync
 umount /mnt/esp
 ```
@@ -553,7 +556,7 @@ umount /mnt/esp
 
 ## 8. 从旧单系统迁移
 
-旧的单系统镜像（[TUTORIAL.md](TUTORIAL.md) 的刷法）把 ext4 rootfs 写在 `userdata` 起始偏移
+旧 Release 中的单系统镜像把 ext4 rootfs 写在 `userdata` 起始偏移
 `0x304000000`（LBA `3,162,112`），initramfs 用 `losetup -o` 挂 `loop0`；这与双系统的
 `ubuntu` 独立分区布局不兼容：
 
@@ -562,12 +565,11 @@ umount /mnt/esp
 2. **如果想保留旧 rootfs 内容**：必须在未挂载状态下先 `e2fsck -fy` + `resize2fs <≤64G>` 离线
    缩容，再把整个 rootfs 复制到新的 `ubuntu` 分区（恢复环境中的 `dd` 或先打包再解包）；
    旧 rootfs 位于 `userdata` 开头，新 `ubuntu` 位于 `userdata` 尾部空间，二者不是同一位置，
-   不能只改 GPT 就完成迁移。随后仍要修改 `/etc/fstab`（`PARTLABEL=ubuntu`）和 initramfs
-   （优先 `/dev/sdc60`），见 §5.3。
+   不能只改 GPT 就完成迁移。随后把旧 rootfs 的 `/etc/fstab` 根项改为 `PARTLABEL=ubuntu`（或
+   `LABEL=evergo`），并使用当前 builder 生成的支持 `/dev/sdc60` 的 `Image`/initramfs，见 §5.3。
 
-当前验证机使用的 initramfs 带有 `evergo.shrink=<size>` 内核命令行钩子和 `/dev/sdc60` 优先逻辑，
-用于在迁移时离线缩容和定位新分区；而仓库当前 `build.sh` 的默认 initramfs 仍是旧 `loop0` 逻辑，
-使用默认构建前需要先按 §5.3 修改 initramfs，或改用验证过的镜像/内核。
+当前仓库 `build.sh` 生成的 initramfs 已包含 `/dev/sdc60` 优先逻辑和 `evergo.shrink=<size>`
+命令行钩子（见 §5.3），可直接用于迁移；如果使用旧版本构建的 Image，则需要先按 §5.3 更新 initramfs。
 
 ---
 
@@ -620,7 +622,7 @@ partprobe /dev/sdc || true
 | UEFI 菜单不出现，直接黑屏/重启 | `boot_b` 不是有效 UEFI 镜像，或 ESP `/linux/Image`/`evergo.dtb` 损坏。恢复：进 fastboot 重刷 `boot_b`，或 `fastboot --set-active=a` 先回 Android。 |
 | 选 `Android (Slot A)` 报 `misc partition not found` / CRC/元数据无效 | `misc` 必须叫 `misc` 且大小为 512 KiB；不要在 `parted` 里删除/缩放分区 1，也不要改动它下面的 GPT 特殊区间。用 `parted unit s print` 核对它仍在 LBA 8..135。 |
 | `fastboot getvar current-slot` 显示 `a` | 本机 LK 已知显示异常；以重启实际进入的系统/UEFI 菜单为准，不据此判断失败。 |
-| Ubuntu 黑屏但 UEFI 菜单正常 | 多为 initramfs 仍按旧 `loop0` 偏移挂根，或 `/etc/fstab` 还是 `/dev/loop0`。确认内核 initramfs 优先 `/dev/sdc60`、`/etc/fstab` 为 `PARTLABEL=ubuntu`，并检查 rootfs 镜像确实写到了 `ubuntu` 分区。 |
+| Ubuntu 黑屏但 UEFI 菜单正常 | 多为旧版 initramfs 仍按 `loop0` 偏移挂根，或旧 fstab 还是 `/dev/loop0`。当前 builder 的 initramfs 会自动选 `/dev/sdc60`，fstab 为 `LABEL=evergo`（与 `PARTLABEL=ubuntu` 等价匹配）；检查 rootfs 镜像确实写到了 `ubuntu` 分区。 |
 | Android 启动后卡在“输入旧密码”/解密失败 | `userdata` 被缩小/清空，旧 FBE 数据无法使用；进入 Recovery 格式化 data（会清除 Android 数据）后重启。 |
 | `parted` 报 `unable to satisfy all constraints` / 分区重叠 | 自由空间边界不对；先用 `parted -s /dev/sdc unit s print free` 确认起始/结束 LBA，且 `ubuntu` 和 `esp` 必须在 `userdata` 新结束位置与 `flashinfo` 之间。 |
 | `parted` 报分区正被使用 / kernel 无法重读 | 你正在挂载该盘的 Linux 中操作；改用 TWRP/救援环境，不要让 `/dev/sdc58/sdc60/sdc61` 处于挂载状态。 |

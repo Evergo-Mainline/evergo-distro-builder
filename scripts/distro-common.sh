@@ -188,8 +188,8 @@ AC
         else
             # The full "apt install ubuntu-desktop" experience: keep recommends so
             # the GNOME application set comes in, but pin out the snap-only
-            # packages (snapd cannot work in a chroot and is not wanted on the
-            # image; firefox/thunderbird are snap transition packages).
+            # browser transition packages (firefox/thunderbird) from the apt
+            # transaction; snapd itself is preinstalled and enabled for first boot.
             log "desktop edition: full Ubuntu GNOME (ubuntu-desktop) + Chinese"
             PKGS="ubuntu-desktop \
                   language-pack-zh-hans language-pack-gnome-zh-hans \
