@@ -274,7 +274,7 @@ GitHub Actions 全自动：
 3. `esp` —— 下载 `evergo-kernel` artifact，用 `ESP_ONLY=1` 打包 1 GiB FAT32 `esp.img`/`esp.img.gz`，并校验 FAT32/文件内容；
 4. `rootfs` —— 各发行版/edition 并行 `ROOTFS_ONLY=1` 构建 rootfs（Ubuntu desktop 自动构建相机用户态）；
 5. `uefi` —— 拉取固定 commit 的 `evergo-uefi-port` 与 `deps.lock` 依赖树，用 Android NDK r30 编译 2 MiB FD + BootShim，产出 `boot-uefi.img` + `SILICIUM_UEFI.fd`；
-6. `release` —— 汇总全部产物（含 ESP 镜像与 UEFI）、过滤 >2 GiB 文件、生成 `SHA256SUMS`，统一发布 `build-<N>` Release。
+6. `release` —— 汇总全部产物（含 ESP 镜像与 UEFI）、过滤 >2 GiB 文件、生成 `SHA256SUMS`，统一发布 `build-<YYYYMMDD>`（UTC 日期）Release。
 
 ---
 

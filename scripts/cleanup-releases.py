@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Delete old `build-<number>` releases from the Evergo-Mainline/evergo-distro-builder repo.
+"""Delete old build releases from the Evergo-Mainline/evergo-distro-builder repo.
 
-The same thing is available as the "cleanup old releases" GitHub Actions
-workflow (Actions tab -> Run workflow); this script is for doing it from a
-machine, e.g. after a local release run.
+Build release tags use the UTC date form `build-YYYYMMDD` (legacy releases used
+`build-<number>`).  The same thing is available as the "cleanup old releases"
+GitHub Actions workflow (Actions tab -> Run workflow); this script is for doing
+it from a machine, e.g. after a local release run.
 
-Only releases whose tag matches "build-<number>" are considered, so hand-made
-releases are never deleted.  Assets and the git tag are removed with the release.
+Only releases whose tag matches `build-<digits>` (date or legacy numeric) are
+considered, so hand-made releases are never deleted.  Assets and the git tag
+are removed with the release.
 
 usage:
     GITHUB_TOKEN=ghp_xxx ./scripts/cleanup-releases.py [options]
@@ -35,6 +37,7 @@ import urllib.error
 import urllib.request
 
 API = "https://api.github.com"
+# Matches build-YYYYMMDD date tags and legacy build-<number> tags.
 BUILD_TAG = re.compile(r"^build-\d+$")
 
 

@@ -8,8 +8,9 @@ name: cleanup old releases
 #   dry_run      false = really delete (default), true = only print what would go
 #   delete_tags  also delete the git tag of a deleted release (default true)
 #
-# It only ever deletes releases whose tag matches "build-<number>", so a manual
-# release you created by hand is never touched.
+# It only ever deletes releases whose tag matches "build-<digits>" — the UTC
+# date form build-YYYYMMDD (or legacy build-<number>) — so a manual release you
+# created by hand is never touched.
 
 on:
   workflow_dispatch:
@@ -51,6 +52,7 @@ jobs:
             const releases = await github.paginate(github.rest.repos.listReleases, {
               owner, repo, per_page: 100,
             })
+            // build-YYYYMMDD date tags (and legacy build-<number> tags)
             const builds = releases
               .filter(r => /^build-\d+$/.test(r.tag_name))
               .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))

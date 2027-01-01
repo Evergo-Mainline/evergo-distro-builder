@@ -80,7 +80,7 @@ plan（静态校验脚本/模板 + 生成 distro/edition 矩阵）
                → boot-uefi.img + SILICIUM_UEFI.fd → artifact evergo-uefi
 release（单 job，下载全部 evergo-* artifacts）
   → 过滤 >2 GiB 的单个文件（保留在 workflow artifacts）
-  → 生成 SHA256SUMS，统一发布 tag build-<run_number>
+  → 生成 SHA256SUMS，统一发布 tag build-<YYYYMMDD>（UTC 日期）
 ```
 
 要点：
@@ -113,7 +113,7 @@ Actions → 「cleanup old releases」→ **Run workflow**：
 | `dry_run` | 默认 `true`，只打印要删什么；确认后改 `false` 真删 |
 | `delete_tags` | 连 git tag 一起删（默认 true） |
 
-只删 tag 形如 `build-<数字>` 的自动构建，手工 release 不动。
+只删 tag 形如 `build-<YYYYMMDD>`（以及旧版 `build-<数字>`）的自动构建，手工 release 不动。
 本地也可以用脚本（需要带 repo 写权限的 token）：
 
 ```bash
@@ -598,7 +598,7 @@ initramfs 优先选择 `/dev/sdc60` 等独立分区，找不到时才回退旧�
    `Image`、`evergo.dtb`、各 `rootfs-*.simg/.img.gz`）；
 2. 过滤单文件 >2 GiB 的资产并打印 warning（这些文件留在 workflow artifacts）；
 3. 在 `release/` 中生成 `SHA256SUMS`；
-4. 发布到 tag `build-<run_number>`，说明文件为 `.github/release-notes.md`。
+4. 发布到 tag `build-<YYYYMMDD>`（UTC 日期），说明文件为 `.github/release-notes.md`。
 
 ### 发布前检查
 
