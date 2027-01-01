@@ -27,10 +27,10 @@ OV16A1Q (i2c4 0x10, SENINF inst0 / PHY port0) ┘        → libcamera soft IPA 
 | 图层 | 状态 | 说明 |
 |:---|:---:|:---|
 | 内核驱动 / DTS | ✅ | SENINF、CAMSV30、CAMRAW、WL2866D、DW9768、S5KJN1、IMX355、OV16A1Q；见 §2、§3 |
-| libcamera 0.8（`evergo-cam`） | ✅ | soft IPA/GPU debayer、旋转与格式修正；**需要定制构建**，发行版自带的 0.7 包不能直接用 |
-| PipeWire SPA（`evergo-rotation`） | ✅ | 修正旋转后的尺寸枚举、主摄 1080p60 优选与帧率上限；**需要替换 `libspa-libcamera.so`** |
-| GNOME Snapshot | 🟡 | 预览/拍照已验证；录像画质、卡顿与切换仍有优化空间 |
-| 发行版构建集成 | 🚧 | 内核 pin、`config/evergo.config` 与 `rootfs-overlay.tar.gz` 尚未同步到当前相机状态，见 §5 |
+| libcamera 0.8（`evergo-cam`） | ✅ | soft IPA/GPU debayer、旋转与格式修正；由 `scripts/camera-userland.sh` 按固定 SHA 构建并替换发行版 0.7（保留 0.7 SONAME 兼容链接） |
+| PipeWire SPA（`evergo-rotation`） | ✅ | 修正旋转后的尺寸枚举、主摄 1080p60 优选与帧率上限；由 `scripts/camera-userland.sh` 编译并替换 `libspa-libcamera.so` |
+| GNOME Snapshot | 🟡 | 预览/拍照已验证；helper 与 D-Bus 覆盖已纳入构建；录像画质、卡顿与切换仍有优化空间 |
+| 发行版构建集成 | ✅ | 内核 pin/配置断言/DTB 检查、`config/camera` 与用户态构建已接入 `build.sh`；干净镜像三摄回归待做，见 §5 |
 
 ## 2. 硬件与设备树
 
@@ -66,8 +66,13 @@ CONFIG_VIDEO_OV16A1Q=y
 CONFIG_VIDEO_DW9768=y
 CONFIG_REGULATOR_WL2866D=y
 CONFIG_DMABUF_HEAPS_SYSTEM=y
+CONFIG_DMABUF_HEAPS_CMA=y
 # CONFIG_VIDEO_MTK_SENINF is not set   ← 实验驱动，勿开
+# CONFIG_MTK_CAMERA_ISP_RAW_SUPPORT is not set   ← 厂商 ISP6S，勿开
 ```
+
+`build.sh` 在 `olddefconfig` 后会断言以上 10 个符号均为 `=y`，并拒绝
+`CONFIG_VIDEO_MTK_SENINF=[ym]` 和 `CONFIG_MTK_CAMERA_ISP_RAW_SUPPORT=[ym]`。
 
 > 厂商 ISP6S（`cam1_legacy@1a030000` / `CONFIG_MTK_CAMERA_ISP_RAW_SUPPORT`）与主线 CAMRAW/CAMSV
 > 抢寄存器与 IOMMU，已弃用；请勿与主线路径同时启用。
@@ -118,17 +123,19 @@ CONFIG_DMABUF_HEAPS_SYSTEM=y
    **不要改传感器 HFLIP/VFLIP**，libcamera configure 会重置它们。
 10. **用户态链路要求：**
     - libcamera 需要 Evergo 的 0.8 分支（`~/libcamera-evergo`，`evergo-cam`）；直接使用 Ubuntu 自带的 0.7
-      没有软件 ISP/正确旋转。0.7 可临时用 `/etc/libcamera/configuration.yaml` 给 `mtk-seninf` 打开
-      `software_isp: true`，但完整功能仍需 0.8。
+      没有软件 ISP/正确旋转。发行版构建由 `scripts/camera-userland.sh` 构建 0.8 并替换系统 0.7；
+      0.7 可临时用 `/etc/libcamera/configuration.yaml` 给 `mtk-seninf` 打开 `software_isp: true`，
+      但完整功能仍需 0.8。
     - PipeWire 需要 `~/pw-clone` 的 `evergo-rotation` 分支编译出的 `libspa-libcamera.so`，否则旋转后尺寸枚举
-      会请求横向尺寸导致裁切/重复。
-    - PipeWire 内建议 `LIBCAMERA_SOFTISP_MODE=gpu`（DebayerEGL），避免 EGL 线程断言，且主摄可跑满 1080p60；
-      CPU 模式仅作为回退。
+      会请求横向尺寸导致裁切/重复；发行版构建会编译并覆盖发行版自带的 SPA 插件。
+    - `/etc/libcamera/configuration.yaml` 已设置 `software_isp.mode: gpu`（等价于设置
+      `LIBCAMERA_SOFTISP_MODE=gpu`，DebayerEGL），避免 EGL 线程断言，且主摄可跑满 1080p60；EGL
+      不可用时自动回退 CPU。无需再单独放 PipeWire `50-softisp-gpu.conf` drop-in。
     - `/dev/dma_heap/system` 必须对桌面用户可写：`/etc/udev/rules.d/70-dma-heap-video.rules`
       `SUBSYSTEM=="dma_heap", GROUP="video", MODE="0660", TAG+="uaccess"`；桌面用户需在 `video` 组
       （`/dev/media0`、`/dev/video0` 同理）。否则 soft IPA 报 `EACCES` 被禁用，应用无图。
-    - `GSK_RENDERER=cairo` 会让 Snapshot 预览用软件渲染拖慢；桌面默认应为 GL（必要时在 Snapshot 的
-      D-Bus service 环境里设 `GSK_RENDERER=gl`）。
+    - `GSK_RENDERER=cairo` 会让 Snapshot 预览用软件渲染拖慢；`config/camera` 的 D-Bus service 覆盖已设
+      `GSK_RENDERER=gl` 并通过 `LD_PRELOAD` 加载 `snapshot-video-scale` helper。
 11. **已废弃，勿重复：** 厂商 ISP6S `cam1_legacy` + CAM_A CQ（8152 项 golden 回放、CQ 描述符编码、
     `camraw`/`ispd` 实验）、`CONFIG_VIDEO_MTK_SENINF` 实验壳、COM24 串口 + `pack_bNNN.py` 旧打包流程均已
     不再使用；`/dev/camera-isp` 不再出现在当前方案中。S5KJN1 除 4080x3072/8160x6144 外，现在已有
@@ -149,24 +156,48 @@ CONFIG_DMABUF_HEAPS_SYSTEM=y
   [TUTORIAL.md](../TUTORIAL.md)。
 - 传统 `build.sh`/`boot.img` 路径仍存在，但当前验证机走 UEFI + ESP；不要用旧的 `mt6833-port/pack_bNNN.py` 流程。
 
-### 发行版构建集成缺口（当前重点）
+### 发行版镜像构建集成（已实现）
 
-截至 2027-01-01，相机功能是在验证过的内核/手工部署的用户态上通过，**还没有完整进入**
-`evergo-distro-builder` 的可复现构建：
+相机内核与用户态已经纳入 `evergo-distro-builder` 的可复现构建（`build.sh` + `scripts/camera-userland.sh`）：
 
-1. `build.sh` 默认 `KERNEL_COMMIT=bdca761b4`，尚未更新到当前已验证的 `camera-clean` 相机版本。
-2. `config/evergo.config` 与当前 `.config` 不一致：缺少 `VIDEO_IMX355=y`、`VIDEO_OV16A1Q=y`、`VIDEO_DW9768=y`，
-   但仍保留 `CONFIG_MTK_CAMERA_ISP_RAW_SUPPORT=y`（厂商 ISP6S 旧配置），需要同步并按 §3 清理。
-3. `rootfs-overlay.tar.gz` 里尚无相机用户态文件。需要补入/打包：
-   - libcamera 0.8 Evergo 构建（`libcamera.so.0.8.0`、`libcamera-base.so.0.8.0`、`ipa_softisp.so` + `.sign`），
-     来自 `Evergo-Mainline/libcamera` 的 `evergo-cam`；
-   - `libspa-libcamera.so`（`~/pw-clone` `evergo-rotation`），以及重启 PipeWire 的打包脚本/说明；
-   - `/etc/libcamera/configuration.yaml`（`mtk-seninf` 的 `software_isp: true`，可加 `threads: 6`）；
-   - `/etc/systemd/user/pipewire.service.d/50-softisp-gpu.conf`（`Environment=LIBCAMERA_SOFTISP_MODE=gpu`）；
-   - `/usr/share/libcamera/ipa/simple/s5kjn1.yaml`（tuning，见 libcamera 仓库）以及 `snapshot-video-scale` helper；
-   - `/etc/udev/rules.d/70-dma-heap-video.rules` + `video` 组/ACL。
-   当前设备 rootfs 仍是 Ubuntu 自带的 libcamera 0.7，无 `/etc/libcamera/configuration.yaml`，
-   `/dev/dma_heap/system` 为 `root:root 0600`，`evergo` 不在 `video` 组；这是发行版镜像需要补齐的部分。
+1. **内核**：`build.sh` 默认 pin `KERNEL_COMMIT=e0ba36305cc980f15a7c31db4642a36c65102974`（`camera-clean`
+   三摄版本）；`config/evergo.config` 已同步 §3 的全部相机配置并关闭厂商 ISP6S；`olddefconfig` 后强制
+   断言 10 个相机符号为 `=y`、禁止 `VIDEO_MTK_SENINF` / `MTK_CAMERA_ISP_RAW_SUPPORT` 为 `y/m`；
+   `dtbs` 后检查 DTB 含 `s5kjn1`、`imx355`、`ov16a1q` 节点。
+2. **静态配置**（`config/camera/`，所有发行版镜像都会复制）：
+   - `/etc/libcamera/configuration.yaml`：对 `mtk-seninf` 强制 `software_isp: true`，
+     `software_isp.mode: gpu`、`threads: 6`；
+   - `/etc/udev/rules.d/70-dma-heap-video.rules`：
+     `SUBSYSTEM=="dma_heap", GROUP="video", MODE="0660", TAG+="uaccess"`（`/dev/media*`、`/dev/video*`
+     走发行版默认 uaccess 规则）；
+   - `/usr/local/share/dbus-1/services/org.gnome.Snapshot.service`：以
+     `LD_PRELOAD=/usr/local/lib/libsnapshot-video-scale.so GSK_RENDERER=gl` 启动 Snapshot（覆盖
+     `/usr/share/dbus-1/services/org.gnome.Snapshot.service`）。
+3. **用户态构建**（`CAMERA_USERLAND=auto`，默认仅在 `DISTRO=ubuntu` + `EDITION=desktop` 启用）：
+   `scripts/camera-userland.sh` 在 rootfs chroot 内用 qemu-user 安装构建/运行包并编译安装：
+   - **libcamera 0.8**：固定 `Evergo-Mainline/libcamera` 提交
+     `43a31f96eb257726bde5111faa879303cff1d610`，用 meson 只构建 `simple` pipeline + `softisp` IPA，
+     安装 `libcamera.so.0.8.0`、`libcamera-base.so.0.8.0`、`libcamera/ipa/ipa_softisp.so` + `.sign`、
+     `/usr/share/libcamera/ipa/softisp/s5kjn1.yaml`（注意路径是 `softisp/`，不是旧文档的 `simple/`）；
+     删除 Ubuntu 自带 `libcamera*.so.0.7.0`，建立 `libcamera.so.0.7 -> libcamera.so.0.8.0`、
+     `libcamera-base.so.0.7 -> libcamera-base.so.0.8.0` 兼容链接。Evergo 0.8 保留旧
+     `generateConfiguration(Span<>)` 符号；已验证 Ubuntu 26.04 的 GStreamer 插件与系统 SPA 插件所需的
+     0.7 符号全部存在于 0.8；
+   - **PipeWire SPA**：固定 `Evergo-Mainline/pipewire` 提交
+     `3654999b1b8247b97648f8e37a5708edef5f4c6d`，只复制 `spa/include` 与 `spa/plugins/libcamera`
+     并编译其四个源文件，把 `libspa-libcamera.so` 安装到
+     `/usr/lib/aarch64-linux-gnu/spa-0.2/libcamera/`；
+   - **Snapshot helper**：固定 `Evergo-Mainline/snapshot-video-scale` 提交
+     `b099947c3cd4228c565b529e8b301c157cdbaac5`，编译安装
+     `/usr/local/lib/libsnapshot-video-scale.so`；
+   - 开发时可用 `LIBCAMERA_SRC` / `PIPEWIRE_SRC` / `SNAPSHOT_SCALE_SRC` 指向本地工作树；
+     脚本结束前校验配置、tuning、IPA 签名、SPA、helper 以及关键 `.so` 的 `ldd` 无 `not found`，
+     并清理 `/tmp/evergo-camera` 与临时 qemu。
+   - `CAMERA_USERLAND=on|off` 可强制开启/关闭；其他发行版/精简版默认只装内核与静态配置。
+4. **部署后注意**：替换 `.so` 后重启 PipeWire/WirePlumber；修改 udev 后
+   `udevadm control --reload && udevadm trigger` 并重新登录刷新 uaccess ACL。验证机若还是手工部署的旧
+   rootfs（系统 libcamera 0.7、无 `/etc/libcamera/configuration.yaml`、`/dev/dma_heap/system` 为
+   `root:root 0600`），需要重新刷入用新 `build.sh` 生成的镜像；旧镜像不会自动更新。
 
 ## 6. 验证判据
 
@@ -187,7 +218,7 @@ v4l2-ctl -d /dev/video0 --list-formats
 
 ## 7. 遗留问题
 
-- **用户态打包**：按 §5 将相机用户态栈和配置纳入发行版 rootfs 构建，并在干净镜像上做三摄验证（最优先）。
+- **干净镜像回归**：发行版构建已接入（见 §5）；下一步在干净镜像上回归三摄预览/拍照/录像/切换。
 - **录像/切换**：预览可用，但录像画质/卡顿与相机切换稳定性仍需打磨（包括 PipeWire/Portal 重开、Snapshot 尺寸）。
 - **自动对焦/标定**：主摄 DW9768 VCM 驱动与 DTS 已接入，但 libcamera CDAF、校准（AF/闪光/LSC）仍未完成；
   vendor 的 `s5kjn1sunny_mipi_raw_tuning.so` 为私有格式，不能直接喂给 libcamera，目前只有简单

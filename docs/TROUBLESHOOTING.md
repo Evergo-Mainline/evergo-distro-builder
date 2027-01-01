@@ -423,6 +423,109 @@ Windows 上执行 `netsh interface ipv4 set subinterface "以太网 5" mtu=9000`
 
 ---
 
+## 📷 相机类
+
+### 新镜像里相机仍不可用 / 仍加载系统 libcamera 0.7
+
+**排查**：
+
+```sh
+# 1. 内核与 DTB（镜像构建日志也会断言）
+grep -E 'CONFIG_(MTK_SENINF|MTK_CAMSV30|MTK_CAMRAW|VIDEO_S5KJN1|VIDEO_IMX355|VIDEO_OV16A1Q|VIDEO_DW9768|REGULATOR_WL2866D|DMABUF_HEAPS_SYSTEM|DMABUF_HEAPS_CMA)=' /boot/config-* 2>/dev/null || true
+dmesg | grep -E 'seninf|camsv|s5kjn1|imx355|ov16a1q'
+# 2. 用户态栈是否真的装进 rootfs
+ls -l /etc/libcamera/configuration.yaml /etc/udev/rules.d/70-dma-heap-video.rules
+ls -l /usr/share/libcamera/ipa/softisp/s5kjn1.yaml
+ls -l /usr/lib/aarch64-linux-gnu/libcamera*.so* /usr/lib/aarch64-linux-gnu/libcamera/ipa/ipa_softisp.so*
+ls -l /usr/lib/aarch64-linux-gnu/spa-0.2/libcamera/libspa-libcamera.so
+ls -l /usr/local/lib/libsnapshot-video-scale.so
+readlink -f /usr/lib/aarch64-linux-gnu/libcamera.so.0.7   # 应指向 libcamera.so.0.8.0
+```
+
+**常见原因**：
+
+- 构建时设了 `CAMERA_USERLAND=off`，或镜像不是 Ubuntu desktop（`auto` 在这些组合下默认只装内核/静态配置）；
+  需要完整用户态时用 `CAMERA_USERLAND=on` 重建，或直接看 `scripts/camera-userland.sh` 的日志。
+- 旧镜像没有重新刷入：之前手工部署的 rootfs 仍是系统 libcamera 0.7、没有配置文件与 udev 规则。
+- `/usr/share/libcamera/ipa/simple/s5kjn1.yaml` 是旧文档路径；0.8 实际安装路径是 `ipa/softisp/`。
+
+---
+
+### `/dev/dma_heap/system` 报 `EACCES` / soft IPA 被禁用
+
+**原因**：`/dev/dma_heap/system` 默认可能是 `root:root 0600`，桌面用户既不在 `video` 组也没有 uaccess ACL。
+
+**排查与修复**：
+
+```sh
+ls -l /dev/dma_heap/system /dev/media0 /dev/video0
+getfacl -p /dev/dma_heap/system 2>/dev/null || true   # 需要 acl 包
+cat /etc/udev/rules.d/70-dma-heap-video.rules
+udevadm control --reload && udevadm trigger --subsystem-match=dma_heap
+```
+
+规则内容应为：
+
+```text
+SUBSYSTEM=="dma_heap", GROUP="video", MODE="0660", TAG+="uaccess"
+```
+
+规则修改后要**重新登录桌面**（或重新触发 udev）才会刷新 ACL；不要只靠手工 `chmod`，否则重启/重插设备后会失效。
+`/dev/media*` 和 `/dev/video*` 由发行版默认 uaccess 规则处理，无需重复写规则。
+
+---
+
+### GStreamer / Snapshot 启动报 libcamera 符号缺失或加载失败
+
+**原因**：系统 0.7 的 `libcamera*.so.0.7.0` 未删除或被 `ldconfig` 重新指回；或者 0.8 的 IPA 签名/依赖不完整。
+
+**排查**：
+
+```sh
+ls -l /usr/lib/aarch64-linux-gnu/libcamera*.so* /usr/lib/aarch64-linux-gnu/libcamera-base.so*
+ldconfig -p | grep libcamera
+ldd /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstlibcamera.so | grep 'not found' || true
+ldd /usr/lib/aarch64-linux-gnu/spa-0.2/libcamera/libspa-libcamera.so | grep 'not found' || true
+ls -l /usr/lib/aarch64-linux-gnu/libcamera/ipa/ipa_softisp.so*
+```
+
+`libcamera.so.0.7` 必须是到 `libcamera.so.0.8.0` 的符号链接，且目录里不应再有旧的 `libcamera.so.0.7.0`。
+`scripts/camera-userland.sh` 构建时会删除旧文件、创建兼容链接并校验 `ipa_softisp.so.sign` 和 `ldd`；
+若手工替换后重启无效，执行 `ldconfig` 并重启 PipeWire/WirePlumber，必要时 `systemctl --user reset-failed` 后再启动。
+
+---
+
+### GNOME Snapshot 预览卡顿 / 旋转不对 / helper 未生效
+
+- 确认 `/usr/local/share/dbus-1/services/org.gnome.Snapshot.service` 优先于发行版的
+  `/usr/share/dbus-1/services/org.gnome.Snapshot.service`，其 `Exec` 含
+  `LD_PRELOAD=/usr/local/lib/libsnapshot-video-scale.so` 和 `GSK_RENDERER=gl`；
+  `snapshot` 的 desktop 文件是 `DBusActivatable=true`，需通过会话总线激活才能吃到覆盖。
+- `GSK_RENDERER=cairo` 会让 Snapshot 预览走软件渲染而卡顿；桌面会话应为 GL。
+- 修改 `.so` 后重启 PipeWire/WirePlumber；测试 `gst-launch` 前先停 PipeWire 并 `pkill -x softisp_ipa_pro`
+  （不要用 `pkill -f`，可能杀掉 SSH 自己）。
+- 确认 `configuration.yaml` 中 `software_isp.mode: gpu` 生效；EGL 不可用时会自动回退 CPU。
+
+---
+
+### `camera-userland.sh` 构建失败
+
+常见位置：
+
+- **chroot 内 apt 失败**：检查 rootfs 的 `/etc/apt/sources.list`、`/etc/resolv.conf` 与 `/etc/hosts`；
+  `scripts/camera-userland.sh` 会照常使用 `distro-common.sh` 留下的镜像源和 DNS。
+- **qemu 无法执行**：确认宿主已安装 `qemu-user-static`，且 `/proc/sys/fs/binfmt_misc/qemu-aarch64`
+  已注册（`qemu-aarch64-static --version` 只能证明二进制存在）。
+- **源码拉取失败**：脚本按固定 SHA 拉取 `Evergo-Mainline/libcamera`、`Evergo-Mainline/pipewire`、
+  `Evergo-Mainline/snapshot-video-scale`；网络受限时可用 `LIBCAMERA_SRC` / `PIPEWIRE_SRC` /
+  `SNAPSHOT_SCALE_SRC` 指向本地树，或删除 `out/src/camera/<repo>` 重试。
+- **磁盘不足**：libcamera meson 构建会在 rootfs 的 `/tmp/evergo-camera` 展开源码和对象文件，结束后自动清理；
+  根分区需留出足够余量。
+
+更多相机调试见 [camera/TOOLS.md](camera/TOOLS.md) 与 [camera/HANDOFF.md](camera/HANDOFF.md)。
+
+---
+
 ## 构建类
 
 ### `The source tree is not clean`（`O=out` 内置编译）

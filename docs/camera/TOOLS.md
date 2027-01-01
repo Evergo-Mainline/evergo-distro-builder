@@ -2,7 +2,7 @@
 
 > 设备端以 `root` 运行（SSH `root@169.254.42.1`，密码 `evergo`；系统起不来时可用 initramfs dropbear：
 > `ssh -p 2222 root@169.254.42.1`）。
-> 构建与安装见 [BUILDING.md](../BUILDING.md)；相机当前实现与集成缺口见 [HANDOFF.md](HANDOFF.md)。
+> 构建与安装见 [BUILDING.md](../BUILDING.md)；相机当前实现与发行版构建集成见 [HANDOFF.md](HANDOFF.md)。
 
 ## 1. 内核构建与部署（当前）
 
@@ -66,8 +66,15 @@ systemctl --user -M evergo@.host start wireplumber.service pipewire.service
 
 ## 3. GNOME Snapshot / 用户态检查
 
-- 先确认已部署 `evergo-cam` libcamera 0.8、`evergo-rotation` SPA、`/etc/libcamera/configuration.yaml`、
-  PipeWire GPU drop-in、`70-dma-heap-video.rules` 与 `video` 组（见 [HANDOFF.md §5](HANDOFF.md#5-构建部署与发行版集成)）。
+- 新镜像由 `build.sh` 复制 `config/camera/`，Ubuntu desktop 默认 `CAMERA_USERLAND=auto` 自动构建
+  libcamera 0.8 + `evergo-rotation` SPA + Snapshot helper（见
+  [HANDOFF.md §5](HANDOFF.md#发行版镜像构建集成已实现)）。
+- 手工确认已部署：`/etc/libcamera/configuration.yaml`（含 `software_isp.mode: gpu`）、
+  `/etc/udev/rules.d/70-dma-heap-video.rules` 与用户 `video`/uaccess 权限、
+  `/usr/share/libcamera/ipa/softisp/s5kjn1.yaml`、`libcamera.so.0.7 -> libcamera.so.0.8.0`。
+  `configuration.yaml` 已负责 GPU 模式，不需要单独的 PipeWire GPU drop-in。
+- Snapshot 通过 `/usr/local/share/dbus-1/services/org.gnome.Snapshot.service` 覆盖启动（`LD_PRELOAD` +
+  `GSK_RENDERER=gl`）。
 - 启动 `gtk-launch org.gnome.Snapshot`，检查预览、拍照和三摄切换；`pw-dump | grep -i libcamera` 应能看到相机节点。
 - 若 Snapshot 卡顿但 `gst-launch`/SSH 正常，检查 `GSK_RENDERER` 是否被设为 `cairo`：
   桌面会话应为 GL（`GSK_RENDERER=gl`），`cairo` 会让预览走软件渲染。

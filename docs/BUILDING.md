@@ -192,6 +192,10 @@ scripts/distro-common.sh    debian/ubuntu/fedora 的公共配置
 
 所有发行版共用，`build.sh` 在 distro 脚本之后套上去：
 
+> 相机静态配置不在 overlay 里，而是以可审阅的纯文本放在 `config/camera/`（`/etc/libcamera/configuration.yaml`、
+> udev 规则、Snapshot D-Bus service 覆盖），由 `build.sh` 在所有镜像中复制；完整的相机用户态构建见下文
+> [相机用户态集成](#相机用户态集成camera_userland)。
+
 | 文件 | 作用 |
 |:---|:---|
 | `/usr/local/bin/evergo-mode` | USB 网络模式切换 |
@@ -205,6 +209,32 @@ scripts/distro-common.sh    debian/ubuntu/fedora 的公共配置
 | `/etc/systemd/system/evergo-wifi.service` | 按 `/etc/evergo/wifi.conf` 自动连 Wi-Fi（文件不存在则不动作） |
 | `/etc/ssh/sshd_config.d/10-bringup.conf` | 只允许密码登录 |
 | `/etc/evergo/fastfetch.jsonc` | 欢迎界面配置 |
+
+### 相机用户态集成（`CAMERA_USERLAND`）
+
+相机内核配置/DTB 断言和静态配置由 `build.sh` 负责：内核默认 pin 到 `camera-clean` 三摄提交，`olddefconfig`
+后检查 `MTK_SENINF` / `MTK_CAMSV30` / `MTK_CAMRAW` / 三颗传感器驱动 / `DW9768` / `WL2866D` /
+两个 dma-heap 均为 `=y`，并禁止厂商 ISP6S 与实验性 `VIDEO_MTK_SENINF`。
+
+完整用户态由 `scripts/camera-userland.sh` 在 rootfs chroot 内用 qemu-user 构建安装：
+
+- **`CAMERA_USERLAND=auto`（默认）**：`DISTRO=ubuntu` + `EDITION=desktop` 时自动 `on`，其余发行版/精简版
+  只复制内核配置、udev 规则和静态配置，跳过用户态编译；`on`/`off` 可手动覆盖。
+- **固定源码**：默认按固定 SHA 拉取 `Evergo-Mainline/libcamera`（0.8 `evergo-cam`）、
+  `Evergo-Mainline/pipewire`（`evergo-rotation`）和 `Evergo-Mainline/snapshot-video-scale` 到
+  `out/src/camera/`，可用 `LIBCAMERA_SRC` / `PIPEWIRE_SRC` / `SNAPSHOT_SCALE_SRC` 指向本地工作树。
+- **安装结果**：libcamera 0.8 + `ipa_softisp.so`（含 `.sign`）+ `s5kjn1.yaml` tuning、
+  `libspa-libcamera.so`、`libsnapshot-video-scale.so`、`/etc/libcamera/configuration.yaml`、
+  `/etc/udev/rules.d/70-dma-heap-video.rules` 和 Snapshot D-Bus service 覆盖。
+- **ABI 兼容**：Ubuntu 自带的 `libcamera*.so.0.7.0` 会被换成 0.8 文件，并建立 `libcamera*.so.0.7 ->
+  libcamera*.so.0.8.0` 链接；Evergo 0.8 保留旧 `generateConfiguration(Span<>)` 符号，系统 GStreamer
+  与旧 SPA 消费者可继续加载。
+- **构建环境**：脚本在目标 rootfs 内 `apt-get` 安装 meson/ninja/g++/开发头文件及 PipeWire/GStreamer/Snapshot
+  运行包（需网络），因此宿主只需已有的 `qemu-user-static` 和 chroot 权限；临时 qemu、stage 源码和
+  policy-rc.d 会在结束时清理。
+- **配置要点**：`configuration.yaml` 对 `mtk-seninf` 强制 `software_isp: true`，并设置 `mode: gpu`、
+  `threads: 6`（EGL 不可用时自动回退 CPU），所以不再需要单独的 PipeWire GPU drop-in；tuning 路径为
+  `/usr/share/libcamera/ipa/softisp/s5kjn1.yaml`。
 
 ### 加新发行版
 
@@ -227,6 +257,9 @@ scripts/distro-common.sh    debian/ubuntu/fedora 的公共配置
 | 变量 | 默认 | 说明 |
 |:---|:---|:---|
 | `DISTRO` | `arch` | `arch` / `debian` / `ubuntu` / `fedora` |
+| `EDITION` | `minimal` | `minimal` / `xfce` / `desktop` / `phosh`（非 minimal 目前为 Ubuntu 专用） |
+| `CAMERA_USERLAND` | `auto` | `auto`=Ubuntu desktop 自动构建相机用户态，其余仅装内核/静态配置；`on`/`off` 强制开关 |
+| `LIBCAMERA_SRC` / `PIPEWIRE_SRC` / `SNAPSHOT_SCALE_SRC` | *(空)* | 复用本地相机用户态源码树（否则按固定 SHA 拉取） |
 | `RAM_GIB` | `6` | 仅用于产物命名；内核已从 bootloader 读 DRAM，一份 boot.img 适配 4/6/8 GiB |
 | `PANEL` | `k16a_36_02_0a_vdo,lcm` | 屏幕型号 |
 | `ROOTFS_MB` | `6144` | 根文件系统初始大小 |
@@ -243,14 +276,14 @@ scripts/distro-common.sh    debian/ubuntu/fedora 的公共配置
 
 ```
 ① 取内核源码
-   KERNEL_COMMIT=865d67f3911c0a52b7c02aa567699b4e2b6ffc13  ← 锁定版本（Evergo-Mainline/linux_evergo master tip）
+   KERNEL_COMMIT=e0ba36305cc980f15a7c31db4642a36c65102974  ← 锁定 camera-clean 三摄版本
    git fetch --depth 1 origin $KERNEL_COMMIT && git checkout FETCH_HEAD
    然后套用 config/patches/*.patch（目前一个：SOC 上跳过重复注册的 HIF-SDIO 驱动，
    否则 WMT 初始化在 /dev/stpwmt 出现之前就 -EBUSY 退出）
 
 ② 应用配置
-   cp config/evergo.config  $L/out/.config   # 含 CONFIG_MTK_GEN4M_WIFI=y
-   make olddefconfig                        # 该符号必须存活，否则 build.sh 直接退出
+   cp config/evergo.config  $L/out/.config   # 含 CONFIG_MTK_GEN4M_WIFI=y + 相机三摄配置
+   make olddefconfig                        # Wi-Fi 与相机符号必须存活，否则 build.sh 直接退出
 
 ③ 打设备树补丁（python 正则替换）
    • memory 节点 → RAM_GIB
@@ -260,6 +293,7 @@ scripts/distro-common.sh    debian/ubuntu/fedora 的公共配置
 
 ④ 编译 DTB，然后内嵌固件
    make dtbs
+   检查 DTB 含 s5kjn1 / imx355 / ov16a1q 节点
    config/firmware/* + mt6833-xiaomi-evergo.dtb → out/work/fw
    .config 写入 CONFIG_EXTRA_FIRMWARE="<12 个固件 + dtb>"
             CONFIG_EXTRA_FIRMWARE_DIR="out/work/fw"
@@ -296,6 +330,9 @@ scripts/distro-common.sh    debian/ubuntu/fedora 的公共配置
 
 > 💡 apt 升级加了 `--force-confold`，升级时保留原配置文件，**不会中途弹交互提示**。
 > 升级结束后会删掉 `/var/lib/apt/lists/*` 缩体积，并把临时拷进去的 qemu 二进制清理掉。
+>
+> overlay 应用完后，`build.sh` 复制 `config/camera/` 的静态配置；若解析出的 `CAMERA_USERLAND=on`，再调用
+> `scripts/camera-userland.sh` 构建相机用户态（见 [相机用户态集成](#相机用户态集成camera_userland)）。
 
 ### 3. initramfs
 
@@ -481,7 +518,9 @@ CI 的 `build` job 会：
   **不会再为每个发行版去编 Arch**（旧版本 boot job 会跑默认发行版 arch，这就是
   “每个发行版都在编 arch”的原因，已修复）。
 * `distro`：下载 `boot-<ram>gib` artifact，`BOOT_IMG=` 复用内核，只建对应发行版 rootfs
-  和 userdata；`DISTRO`/`EDITION` 由矩阵传入。
+  和 userdata；`DISTRO`/`EDITION` 由矩阵传入。Ubuntu desktop job 默认触发
+  `CAMERA_USERLAND=auto -> on`，会在 rootfs 阶段额外构建 libcamera 0.8 + PipeWire SPA + Snapshot helper
+  （首次耗时数分钟，源码缓存到 `out/src/camera/`）；其他 job 只复制相机静态配置。
 
 ## 文档提交不触发构建
 

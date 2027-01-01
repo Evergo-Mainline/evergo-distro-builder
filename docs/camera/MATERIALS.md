@@ -8,10 +8,10 @@
 | 路径 | 内容 |
 |:---|:---|
 | `/home/local/linux` | 内核源码，`camera-clean` 分支；相机驱动与 DTS 在此 |
-| `/home/local/evergo-distro-builder` | 发行版 rootfs/打包仓库；`docs/camera/` 与本目录的 `tools/camera/` |
-| `/home/local/libcamera-evergo` | libcamera 0.8 fork，分支 `evergo-cam`（soft IPA、旋转、S5KJN1/OV16A1Q 支持） |
-| `/home/local/pw-clone` | PipeWire fork，分支 `evergo-rotation`（修改 `libspa-libcamera.so` 尺寸枚举） |
-| `/home/local/snapshot-video-scale` | GNOME Snapshot 录像缩放/码率 helper |
+| `/home/local/evergo-distro-builder` | 发行版 rootfs/打包仓库；相机静态配置 `config/camera/`、用户态构建 `scripts/camera-userland.sh`、`docs/camera/` 与 `tools/camera/` |
+| `/home/local/libcamera-evergo` | libcamera 0.8 fork，分支 `evergo-cam`（soft IPA、旋转、S5KJN1/OV16A1Q 支持）；发行版构建固定到 `43a31f96eb257726bde5111faa879303cff1d610` |
+| `/home/local/pw-clone` | PipeWire fork，分支 `evergo-rotation`（修改 `libspa-libcamera.so` 尺寸枚举）；发行版构建固定到 `3654999b1b8247b97648f8e37a5708edef5f4c6d` |
+| `/home/local/snapshot-video-scale` | GNOME Snapshot 录像缩放/码率 helper；发行版构建固定到 `b099947c3cd4228c565b529e8b301c157cdbaac5` |
 | `/home/local/evergo-uefi-port` | UEFI 启动链（外部 DTB 合并、ESP 加载、菜单/Android 槽） |
 | `/home/local/mt6833-port` | 非 git 实验台/归档（历史 `pack_*` 已移入 `archive/`；见下） |
 | `/home/local/kernel_xiaomi_mt6833` | 小米 4.14 vendor 内核源码（imgsensor、seninf、camera_isp、sensor 表） |

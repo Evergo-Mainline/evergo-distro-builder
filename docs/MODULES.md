@@ -86,5 +86,5 @@ fastboot reboot
 2. 蓝牙文件传输需实测（内核配置已补）
 3. TSL2522 ALS 不可用
 4. LSM6DSO 不可用
-5. 相机：内核三摄已出图，发行版用户态相机栈（libcamera 0.8/SPA/tuning）待打包，见 [相机文档](camera/HANDOFF.md)；Modem/指纹/NFC/快充协议 IC 未实现
+5. 相机：内核三摄已出图，发行版构建已接入 libcamera 0.8/SPA/tuning/udev（Ubuntu desktop 默认构建），干净镜像回归与录像/AF 待继续，见 [相机文档](camera/HANDOFF.md)；Modem/指纹/NFC/快充协议 IC 未实现
 6. suspend/s2idle 未验证通过

@@ -15,10 +15,10 @@
 | 前摄 | 豪威 OV16A1Q 16 MP（i2c4 0x10，2304x1728@30） |
 | 微距/辅助 | 未接入（当前内核未支持） |
 | 内核驱动 | `CONFIG_MTK_SENINF`、`CONFIG_MTK_CAMSV30`、`CONFIG_MTK_CAMRAW`、`CONFIG_REGULATOR_WL2866D`、`CONFIG_VIDEO_DW9768`，以及 S5KJN1/IMX355/OV16A1Q 三个 sensor 驱动；统一走 CAMSV3 → `/dev/video0` |
-| 用户态 | libcamera 0.8 软 ISP + PipeWire SPA fork（`~/libcamera-evergo`、`~/pw-clone`）；尚未打包进发行版镜像 |
+| 用户态 | libcamera 0.8 软 ISP + PipeWire SPA fork（`~/libcamera-evergo`、`~/pw-clone`）；已由 `build.sh` / `scripts/camera-userland.sh` 纳入发行版构建（Ubuntu desktop 默认） |
 | 历史 | 早期“没有 MT6833 平台驱动”的结论已过时；CAM_A/CQ/厂商 ISP6S 调研仅作资料保留 |
 
-硬件拓扑、寄存器、调试与发行版集成缺口详见 [camera/HANDOFF.md](camera/HANDOFF.md)、
+硬件拓扑、寄存器、调试与发行版构建集成详见 [camera/HANDOFF.md](camera/HANDOFF.md)、
 [camera/REGISTERS.md](camera/REGISTERS.md)、[camera/TOOLS.md](camera/TOOLS.md)。
 
 ## 基带 / SIM

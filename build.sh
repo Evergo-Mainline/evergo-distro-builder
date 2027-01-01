@@ -41,7 +41,10 @@ Environment:
   KERNEL_ONLY   1 = kernel + boot.img only            (default: 0)
   BOOT_IMG      reuse an existing boot.img (skips kernel build)
   KERNEL_REPO   kernel git URL        (default: Evergo-Mainline/linux_evergo)
-  KERNEL_COMMIT kernel commit to pin  (default: validated master tip)
+  KERNEL_COMMIT kernel commit to pin  (default: validated camera-clean tip)
+  CAMERA_USERLAND auto | on | off     (default: auto; on for Ubuntu desktop)
+                on  = build/install libcamera + PipeWire SPA + Snapshot helper
+                off = kernel/config/udev only, skip camera userland build
 
 Outputs (in out/): boot.img, userdata.simg, userdata.img.gz
 Docs: docs/BUILDING.md
@@ -56,14 +59,19 @@ KERNEL_REPO="${KERNEL_REPO:-https://github.com/Evergo-Mainline/linux_evergo.git}
 # Evergo-Mainline/linux_evergo is the mainline port repository; the default branch
 # (master) only contains the commits that were validated on the hardware.
 KERNEL_BRANCH="${KERNEL_BRANCH:-master}"
-# Pinned commit: CPU 2.4 GHz + GPU 950/1000/1068 MHz + MT6360 Type-C/PD + keymap
-# fix + thermal trips + single cpu-map, i.e. the current validated master tip.
+# Pinned commit: camera-clean with three-camera (S5KJN1/IMX355/OV16A1Q) support,
+# CAMSV/V4L2 fixes and the current validated display/touch/USB/thermal tree.
 # Pinning by SHA keeps builds reproducible.
-KERNEL_COMMIT="${KERNEL_COMMIT:-bdca761b4a8ba969eecdafc1f8264eae2f6c4a29}"
+KERNEL_COMMIT="${KERNEL_COMMIT:-e0ba36305cc980f15a7c31db4642a36c65102974}"
 KERNEL_SRC="${KERNEL_SRC:-}"             # reuse an existing checkout if set
 RAM_GIB="${RAM_GIB:-6}"                  # label only: one image serves 4/6/8 GiB now
 PANEL="${PANEL:-auto}"  # auto = let the kernel identify it (see evergo_lcm())
 EDITION="${EDITION:-minimal}"             # minimal | xfce | desktop (ubuntu only)
+CAMERA_USERLAND="${CAMERA_USERLAND:-auto}"  # auto | on | off (camera userspace build)
+case "$CAMERA_USERLAND" in
+    auto|on|off) ;;
+    *) echo "!! CAMERA_USERLAND must be auto|on|off (got: $CAMERA_USERLAND)" >&2; exit 1 ;;
+esac
 # a desktop rootfs needs much more room than the minimal one
 if [ -z "${ROOTFS_MB:-}" ]; then
     [ "$EDITION" = desktop ] && ROOTFS_MB=12288 || ROOTFS_MB=6144
@@ -396,12 +404,49 @@ for sym in CONFIG_BT_MTK_BTIF CONFIG_BT_MTKUART; do
     fi
 done
 echo "  CONFIG_MTK_GEN4M_WIFI=y, BT_MTK_BTIF=y, BT_MTKUART=y (old CONFIG_MTK_MT6833_CONN unset)"
+# Camera stack: three sensors through SENINF -> CAMSV3.  These symbols are
+# required by the three-camera DTS; if olddefconfig drops one the image would
+# silently lose a camera.  The vendor ISP6S and the experimental MTK_SENINF
+# shell conflict with this path and must stay off.
+say "config: camera"
+for sym in \
+    CONFIG_MTK_SENINF \
+    CONFIG_MTK_CAMSV30 \
+    CONFIG_MTK_CAMRAW \
+    CONFIG_VIDEO_S5KJN1 \
+    CONFIG_VIDEO_IMX355 \
+    CONFIG_VIDEO_OV16A1Q \
+    CONFIG_VIDEO_DW9768 \
+    CONFIG_REGULATOR_WL2866D \
+    CONFIG_DMABUF_HEAPS_SYSTEM \
+    CONFIG_DMABUF_HEAPS_CMA; do
+    if ! grep -q "^$sym=y" "$KOUT/.config"; then
+        echo "  !! $sym=y did not survive olddefconfig"
+        exit 1
+    fi
+done
+if grep -qE '^CONFIG_VIDEO_MTK_SENINF=[ym]' "$KOUT/.config"; then
+    echo "  !! CONFIG_VIDEO_MTK_SENINF must stay disabled (conflicts with MTK_SENINF)"
+    exit 1
+fi
+if grep -qE '^CONFIG_MTK_CAMERA_ISP_RAW_SUPPORT=[ym]' "$KOUT/.config"; then
+    echo "  !! CONFIG_MTK_CAMERA_ISP_RAW_SUPPORT must stay disabled (vendor ISP6S)"
+    exit 1
+fi
+echo "  camera config ok: three sensors + CAMSV + WL2866D + dma-heap"
 # The evergo watchdog driver was dropped from the newer kernel tree (the symbol
 # only survives in the stale defconfig), so do not require it here.
 make -s $KMAKE -j"$(nproc)" dtbs
 DTB="$KOUT/arch/arm64/boot/dts/mediatek/mt6833-xiaomi-evergo.dtb"
 [ -f "$DTB" ] || { echo "dtb build failed"; exit 1; }
 ls -l "$DTB"
+for node in s5kjn1 imx355 ov16a1q; do
+    if ! grep -aq "$node" "$DTB"; then
+        echo "  !! camera node $node missing from $DTB"
+        exit 1
+    fi
+done
+echo "  camera DTB nodes: s5kjn1/imx355/ov16a1q"
 
 # ------------------------------------------------------------ firmware ------
 # The WMT stack is built into the kernel and fetches these blobs before the rootfs
@@ -475,6 +520,44 @@ if [ -e "$R/usr/lib/systemd/system/snapd.service" ]; then
 fi
 chmod 755 "$R"/usr/local/bin/* 2>/dev/null || true
 chmod 644 "$R/etc/profile.d/00-evergo-welcome.sh" "$R/etc/evergo/fastfetch.jsonc" 2>/dev/null || true
+
+# ------------------------------------------------------------- camera -------
+# Board-specific camera configuration lives in config/camera (plain text so it
+# is reviewable, rather than hidden in the binary overlay tarball).  It is
+# installed into every image; the heavy userland build (libcamera, PipeWire SPA
+# and the Snapshot helper) is only run when CAMERA_USERLAND resolves to on.
+say "rootfs: camera configuration"
+if [ -d "$HERE/config/camera" ]; then
+    cp -r "$HERE/config/camera/." "$R/"
+    chmod 644 "$R/etc/libcamera/configuration.yaml" \
+        "$R/etc/udev/rules.d/70-dma-heap-video.rules" \
+        "$R/usr/local/share/dbus-1/services/org.gnome.Snapshot.service" 2>/dev/null || true
+    echo "  camera config + udev rule installed"
+fi
+
+CAMERA_MODE="$CAMERA_USERLAND"
+if [ "$CAMERA_MODE" = auto ]; then
+    if [ "$DISTRO" = ubuntu ] && [ "$EDITION" = desktop ]; then
+        CAMERA_MODE=on
+    else
+        CAMERA_MODE=off
+    fi
+fi
+case "$CAMERA_MODE" in
+    1|on|yes|true)
+        [ -x "$HERE/scripts/camera-userland.sh" ] || {
+            echo "  !! scripts/camera-userland.sh is missing or not executable"; exit 1; }
+        say "rootfs: camera userland (libcamera + PipeWire SPA + Snapshot helper)"
+        SRC="$SRC" bash "$HERE/scripts/camera-userland.sh" \
+            "$R" "$DISTRO" "$EDITION" || {
+            echo "  !! camera userland build failed"; exit 1; }
+        ;;
+    0|off|no|false)
+        echo "  camera userland skipped for $DISTRO/$EDITION (CAMERA_USERLAND=$CAMERA_USERLAND)"
+        ;;
+    *)
+        echo "  !! invalid CAMERA_USERLAND=$CAMERA_USERLAND (use auto|on|off)"; exit 1 ;;
+esac
 
 # ------------------------------------------------- WiFi userspace + CONN -----
 # The CONN subsystem needs the vendor's wmt_loader/wmt_launcher ioctl sequence

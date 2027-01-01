@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# The software ISP allocates its buffers through the dma-heap allocator, and
+# PipeWire runs as the logged in user, so /dev/dma_heap/system has to be
+# accessible to the "video" group (and to the locally logged in session via
+# logind's uaccess ACL).  /dev/media* and /dev/video* already receive
+# GROUP="video" + TAG+="uaccess" from udev's default/uaccess rules.
+SUBSYSTEM=="dma_heap", GROUP="video", MODE="0660", TAG+="uaccess"
