@@ -1,9 +1,13 @@
 name: 🏗️ build evergo images
 
-# Builds and publishes the UEFI kernel artifacts and per-distribution rootfs images:
+# Builds and publishes the UEFI firmware, kernel artifacts and per-distribution rootfs:
+#   boot-uefi.img / SILICIUM_UEFI.fd           evergo-uefi-port firmware for boot_b / hot-jump
 #   Image / evergo.dtb                         kernel + external DTB for ESP /linux/
 #   rootfs-<distro>[-<edition>].simg/.img.gz   ext4 rootfs (LABEL=evergo)
 #
+# The uefi job clones the pinned Evergo-Mainline/evergo-uefi-port commit, fetches its
+# deps.lock tree, builds the 2 MiB FD + BootShim with the Android NDK r30, and packages
+# boot-uefi.img using scripts/pack-uefi-boot.py + config/uefi templates.
 # The kernel job compiles once (KERNEL_ONLY=1, Alpine minirootfs for e2fsck/resize2fs)
 # and uploads Image + evergo.dtb.  Rootfs jobs run independently with ROOTFS_ONLY=1;
 # there are no RAM variants because the same Image/DTB boots 4/6/8 GiB units (UEFI
@@ -11,8 +15,7 @@ name: 🏗️ build evergo images
 # userland (libcamera + PipeWire SPA + Snapshot helper).
 #
 # Release assets: files <= 2 GiB are attached by the single release job; larger rootfs
-# images remain in workflow artifacts.  UEFI boot_b comes from evergo-uefi-port; see
-# docs/DUAL-BOOT.md.
+# images remain in workflow artifacts.  See docs/DUAL-BOOT.md for deployment.
 
 on:
   push:
@@ -71,6 +74,11 @@ jobs:
           set -e
           for f in build.sh scripts/*.sh; do bash -n "$f"; done
           python3 -m py_compile scripts/*.py
+          for f in config/uefi/boot_header.bin config/uefi/vendor_dtb.bin \
+                   config/uefi/dt_table.bin config/uefi/avb_vbmeta.bin \
+                   config/uefi/avb_footer.bin; do
+            test -s "$f" || { echo "missing UEFI template $f"; exit 1; }
+          done
 
       - id: plan
         run: |
@@ -255,9 +263,103 @@ jobs:
           path: stage/*
           retention-days: 14
 
+  uefi:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    name: uefi / boot-uefi.img
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/lib/jvm || true
+          df -h /
+
+      - name: install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential uuid-dev git make python3 curl unzip xz-utils \
+            ca-certificates file
+          git --version
+          python3 --version
+          make --version | head -1
+
+      - name: cache Android NDK r30
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: .ndk
+          key: android-ndk-r30-linux-v1
+
+      - name: download Android NDK r30
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          mkdir -p .ndk
+          curl -fsSL --retry 3 -o /tmp/android-ndk-r30-linux.zip \
+            https://dl.google.com/android/repository/android-ndk-r30-linux.zip
+          unzip -q /tmp/android-ndk-r30-linux.zip -d .ndk
+          rm -f /tmp/android-ndk-r30-linux.zip
+          test -x .ndk/android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
+
+      - name: cache UEFI dependency tree
+        uses: actions/cache@v4
+        with:
+          path: out/work/uefi-tree
+          key: evergo-uefi-deps-${{ hashFiles('build.sh', 'scripts/pack-uefi-boot.py') }}-${{ github.run_id }}
+          restore-keys: |
+            evergo-uefi-deps-${{ hashFiles('build.sh', 'scripts/pack-uefi-boot.py') }}-
+            evergo-uefi-deps-
+
+      - name: build UEFI firmware + boot image
+        run: |
+          set -e
+          chmod +x build.sh scripts/*.sh scripts/*.py
+          UEFI_ONLY=1 \
+          UEFI_NDK="$PWD/.ndk/android-ndk-r30" \
+          UEFI_REPO="https://github.com/Evergo-Mainline/evergo-uefi-port.git" \
+          ./build.sh
+          mkdir -p uefi
+          cp out/boot-uefi.img uefi/boot-uefi.img
+          cp out/SILICIUM_UEFI.fd uefi/SILICIUM_UEFI.fd
+          ls -l uefi/
+
+      - name: verify UEFI artifacts
+        run: |
+          set -e
+          python3 - <<'PY'
+          import hashlib
+          import struct
+          from pathlib import Path
+          img = Path('uefi/boot-uefi.img').read_bytes()
+          fd = Path('uefi/SILICIUM_UEFI.fd').read_bytes()
+          assert len(img) == 134217728, len(img)
+          assert img[:8] == b'ANDROID!'
+          assert struct.unpack_from('<I', img, 36)[0] == 2048
+          assert struct.unpack_from('<I', img, 40)[0] == 2
+          assert img[2048:2050] == b'\x1f\x8b'
+          assert struct.unpack_from('<I', img, 1648)[0] == 169925
+          assert img[-64:-60] == b'AVBf'
+          assert b'AVB0' in img
+          assert b'<<< evergo-build stamp=' in img
+          assert len(fd) == 0x200000, len(fd)
+          print('UEFI artifacts OK:', len(img), len(fd),
+                hashlib.sha256(fd).hexdigest()[:16])
+          PY
+          sha256sum uefi/*
+
+      - name: upload UEFI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: evergo-uefi
+          path: uefi/*
+          retention-days: 14
+
   release:
-    needs: [plan, kernel, rootfs]
-    if: ${{ !cancelled() && needs.kernel.result == 'success' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
+    needs: [plan, kernel, rootfs, uefi]
+    if: ${{ !cancelled() && (needs.kernel.result == 'success' || needs.uefi.result == 'success') && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     name: release
     steps:

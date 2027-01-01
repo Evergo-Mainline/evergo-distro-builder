@@ -32,7 +32,7 @@
 | 槽位 | 内容 | 作用 |
 |:---|:---|:---|
 | `boot_a` | 原厂 MIUI `boot.img`（必须恢复成原厂，不能用 TWRP 长期占用） | Android 槽 |
-| `boot_b` | evergo UEFI 预启动镜像（`boot-uefi-v*.img`） | UEFI 菜单、`Evergo Linux` |
+| `boot_b` | evergo UEFI 预启动镜像（`boot-uefi.img`） | UEFI 菜单、`Evergo Linux` |
 | `misc` | Android `bootloader_control`，当前激活 **B 槽**（BCB 清零） | LK 决定下一次从 A 还是 B 启动 |
 
 启动路径：
@@ -59,8 +59,9 @@ LK → boot_b (UEFI 预启动) → UEFI BDS 菜单
   该分区低于 GPT 的 `FirstUsableLBA=34`（`misc` 在 LBA 8..135），UEFI 直接解析整盘 GPT 定位它。
 
 > ⚠️ 不要把旧版 `evergo-distro-builder` 的传统 LK `boot.img` 刷进 `boot_b`：当前仓库已退役该
-> 构建路径，它也不是 UEFI 预启动镜像。双系统需要的是 `~/evergo-uefi-port` 构建/打包出来的
-> `boot-uefi-v*.img`（包含 `EvergoAndroidBoot` 的版本建议 v72 或更新）。
+> 构建路径，它也不是 UEFI 预启动镜像。双系统需要的是本仓库/Release 的 `boot-uefi.img`
+> （由固定提交的 `Evergo-Mainline/evergo-uefi-port` 编译，包含 `EvergoAndroidBoot` 与 v74–v76
+> 的 UFS/菜单优化；构建见 [BUILDING](BUILDING.md)）。
 
 ---
 
@@ -426,8 +427,11 @@ ESP (FAT32, LABEL=ESP):
 
 ### 6.1 `boot_b` 刷 UEFI 预启动镜像，`boot_a` 保留原厂 Android
 
-双系统的 UEFI 启动镜像来自 `~/evergo-uefi-port`（Mu-Silicium + evergoPkg + `EvergoAndroidBoot`），
-打包成 Android boot 容器后刷到 **B 槽**；Android 的原厂 `boot.img` 放在 **A 槽**：
+双系统的 UEFI 启动镜像来源为 `Evergo-Mainline/evergo-uefi-port`（Mu-Silicium + evergoPkg +
+`EvergoAndroidBoot`），固定提交由 `build.sh` 的 `UEFI_COMMIT` 指定。本仓库的 CI `uefi` job
+或本地 `UEFI_ONLY=1 UEFI_NDK=... ./build.sh` 会编译 2 MiB FD + BootShim，并用
+`scripts/pack-uefi-boot.py` 打包成 128 MiB 的 `boot-uefi.img`，直接刷到 **B 槽**；
+Android 的原厂 `boot.img` 放在 **A 槽**：
 
 ```sh
 # 先确认设备进入 fastboot（音量下 + 电源，或 Android 里 adb reboot bootloader）
@@ -436,16 +440,18 @@ fastboot devices
 # A 槽：原厂 MIUI boot（如当前是 TWRP，必须先刷回匹配的原厂 boot.img）
 fastboot flash boot_a stock_boot.img
 
-# B 槽：包含 EvergoAndroidBoot 的 UEFI 预启动镜像
-fastboot flash boot_b boot-uefi-v72.img
+# B 槽：包含 EvergoAndroidBoot 的 UEFI 预启动镜像（Release / out/boot-uefi.img）
+fastboot flash boot_b boot-uefi.img
 
 # 让 LK 默认从 B 槽启动 -> UEFI 菜单
 fastboot --set-active=b
 fastboot reboot
 ```
 
-- `boot-uefi-v*.img` 的构建/打包见 `~/evergo-uefi-port` 与 `~/linux/MAINLINE-WORKLOG.md`；示例里的
-  `boot-uefi-v72.img` 是已包含 `Android (Slot A)` 菜单选项的验证版本（实际使用当前验证过的版本）。
+- `boot-uefi.img` 由本仓库从固定的 `evergo-uefi-port` 提交构建；本地/CI 产物均带明文
+  `evergo-build stamp=EVERGO366 build=uefi-<sha> date=...`，可用 `fastboot getvar` 之外的
+  文件哈希核对；历史 `boot-uefi-v*.img` 仍可继续使用，但不再由本仓库发布。
+- 如果使用自建的 `evergo-uefi-port`，请确保包含 `Android (Slot A)` 菜单选项（v72 或更新）。
 - `boot_a` 的原厂 `boot.img` 必须与当前 Android `super`/系统版本匹配；如果之前把 TWRP 刷在
   `boot_a`，分区操作完成后要恢复原厂 `boot_a`，否则 Android 槽启动的是 TWRP。
 - **更新 `boot_b` 只能走 fastboot**：在 Ubuntu 里直接 `dd` 写 `/dev/sdc52`（`boot_b`）会被 UFS
@@ -550,7 +556,8 @@ umount /mnt/esp
 ```
 
 - 只更新 Linux 内核或 DTB 时不需要动 `boot_b`/Android；
-- 更新 UEFI 固件本身时才需要重新制作 `boot-uefi-v*.img` 并通过 fastboot 刷 `boot_b`。
+- 更新 UEFI 固件本身时，用当前仓库 `UEFI_ONLY=1 UEFI_NDK=... ./build.sh`（或 CI `uefi`
+  artifact / Release 的 `boot-uefi.img`）重新打包，并通过 fastboot 刷 `boot_b`。
 
 ---
 
@@ -589,8 +596,8 @@ LK 会从 `boot_a` 启动 MIUI；如果 `userdata` 被改过，MIUI 可能要求
 
 - 关机后按住 **音量下 + 电源** 进入 fastboot（LK 在 boot_b 坏掉时仍可通过按键进入）；
 - 先 `fastboot --set-active=a` 回 Android 验证机器正常；
-- 重新刷一个验证过的 UEFI 预启动镜像到 B 槽：`fastboot flash boot_b boot-uefi-v72.img`，
-  再 `fastboot --set-active=b`、`fastboot reboot`；
+- 重新刷一个验证过的 UEFI 预启动镜像到 B 槽：`fastboot flash boot_b boot-uefi.img`（或历史
+  `boot-uefi-v*.img`），再 `fastboot --set-active=b`、`fastboot reboot`；
 - 如果 `boot_a` 也被改坏，刷回原厂 `boot.img`；
 - 如果 `misc` 被改坏，用备份 `misc-initial.img` / `misc-b-ready.img` 在恢复环境写回，或直接
   `fastboot --set-active=a` / `b` 让 LK 重建槽位状态。

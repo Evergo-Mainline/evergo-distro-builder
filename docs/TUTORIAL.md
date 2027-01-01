@@ -79,8 +79,8 @@ certutil -hashfile rootfs-ubuntu-desktop.img.gz SHA256
 共存。完整步骤（含 `parted` 分区、ESP 部署、UEFI 菜单与槽切换、回滚救援）见
 [**Android + Linux 双系统**](DUAL-BOOT.md)。下面是概要：
 
-1. **UEFI 预启动镜像**：使用 `evergo-uefi-port` 构建的 `boot-uefi-v*.img`，
-   在 fastboot 下写入 B 槽（`fastboot flash boot_b boot-uefi-v*.img`）；
+1. **UEFI 预启动镜像**：使用本 Release 的 `boot-uefi.img`（由 `evergo-uefi-port` 固定提交编译），
+   在 fastboot 下写入 B 槽（`fastboot flash boot_b boot-uefi.img`）；
 2. **分区**：按 DUAL-BOOT 准备 `ubuntu`（ext4）与 `esp`（FAT32）分区；
 3. **ESP**：放入 `/linux/Image`、`/linux/evergo.dtb` 以及 UniXNU 配置：
 

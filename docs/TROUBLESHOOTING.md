@@ -66,7 +66,7 @@ ExecStart=/bin/sh -c 'for d in /dev/watchdog0 /dev/watchdog; do [ -e "$d" ] && {
 **排查顺序**：
 
 1. 确认 `misc` 当前 active 槽是 B（`fastboot --set-active=b` 后重启）；
-2. 确认 `boot_b` 刷的是 `evergo-uefi-port` 的 `boot-uefi-v*.img`，不是旧 `boot.img` 或 Android boot；
+2. 确认 `boot_b` 刷的是由 `evergo-uefi-port` 编译打包的 `boot-uefi.img`，不是旧 `boot.img` 或 Android boot；
 3. 确认 ESP 分区（FAT32，1 GiB）里有 `/linux/Image`、`/linux/evergo.dtb`，且路径、大小写正确；
 4. 若改过分区，确认 ESP 类型为 `EF00`、卷标 `ESP`，且 `misc` 分区仍在原位置未被破坏。
 

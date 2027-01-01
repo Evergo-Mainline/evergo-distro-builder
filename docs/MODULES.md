@@ -74,7 +74,7 @@ blank/unblank（电源键）的 DRM 提交超时，与负载无关。
 
 当前镜像采用 **UEFI + ESP + 外部 DTB** 启动，并支持 Android 双系统：
 
-1. `evergo-uefi-port` 的 `boot-uefi-v*.img` 通过 `fastboot flash boot_b` 写入 B 槽；
+1. `boot-uefi.img`（本仓库由 `evergo-uefi-port` 固定提交编译打包）通过 `fastboot flash boot_b` 写入 B 槽；
 2. `out/Image` 与 `out/evergo.dtb` 复制到 ESP `/linux/`；
 3. `out/rootfs.simg`（或解压后的 `rootfs.img`）写入 `ubuntu` 分区（`/dev/sdc60`）；
 4. UEFI 菜单选择 `Evergo Linux`。

@@ -10,6 +10,8 @@ Redmi Note 11T 5G（`evergo` / `everpal`，MT6833 / 天玑 810）的 **mainline 
 
 | 文件 | 说明 |
 |:---|:---|
+| `boot-uefi.img` | 128 MiB UEFI 预启动镜像（由 `evergo-uefi-port` 固定提交编译，刷入 `boot_b`） |
+| `SILICIUM_UEFI.fd` | 2 MiB UEFI 固件卷（stage1 hot-jump / 调试用） |
 | `Image` | arm64 EFI-stub 内核（内嵌 busybox initramfs）；放入 ESP `/linux/Image` |
 | `evergo.dtb` | 外部设备树（三摄/面板/触摸/内存节点）；放入 ESP `/linux/evergo.dtb` |
 | `rootfs-<发行版>[-<edition>].simg` | ext4 根文件系统（`LABEL=evergo`），Android sparse 镜像 |
@@ -40,8 +42,9 @@ Redmi Note 11T 5G（`evergo` / `everpal`，MT6833 / 天玑 810）的 **mainline 
 完整步骤（分区、ESP、UEFI 槽切换、回滚）见
 [docs/DUAL-BOOT.md](https://github.com/Evergo-Mainline/evergo-distro-builder/blob/main/docs/DUAL-BOOT.md)。
 
-1. **UEFI 预启动镜像**：使用 `evergo-uefi-port` 构建的 `boot-uefi-v*.img`，
-   通过 `fastboot flash boot_b ...` 写入 B 槽（UFS 写保护导致系统内不能 `dd` 写 boot 槽）。
+1. **UEFI 预启动镜像**：使用本 Release 的 `boot-uefi.img`（由 CI 从固定 commit 的
+   `Evergo-Mainline/evergo-uefi-port` 编译并打包），通过 `fastboot flash boot_b boot-uefi.img`
+   写入 B 槽（UFS 写保护导致系统内不能 `dd` 写 boot 槽）。
 2. **分区**：保留/新建独立 `ubuntu`（ext4，`LABEL=evergo`）与 FAT32 `esp` 分区；
    双系统布局参考 DUAL-BOOT 的 `parted` 步骤。
 3. **ESP**：挂载 ESP 后放入 `/linux/Image`、`/linux/evergo.dtb` 以及 UEFI 的

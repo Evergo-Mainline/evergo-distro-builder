@@ -14,7 +14,8 @@
 </div>
 
 > 🍥 跑在手机裸硬件上的 **mainline Linux** —— 不是 Android，也不是套壳。
-> 基于 [Evergo-Mainline/linux_evergo](https://github.com/Evergo-Mainline/linux_evergo) 主线内核，本仓库负责构建 **UEFI 启动所需的 `Image` + `evergo.dtb`** 以及多发行版 **rootfs**。
+> 基于 [Evergo-Mainline/linux_evergo](https://github.com/Evergo-Mainline/linux_evergo) 主线内核与
+> [Evergo-Mainline/evergo-uefi-port](https://github.com/Evergo-Mainline/evergo-uefi-port) 启动链，本仓库负责构建 **UEFI 固件/`boot-uefi.img`**、ESP 所需的 **`Image` + `evergo.dtb`** 以及多发行版 **rootfs**。
 
 ---
 
@@ -57,6 +58,8 @@
 
 前往 [**Releases**](https://github.com/Evergo-Mainline/evergo-distro-builder/releases)，下载：
 
+- `boot-uefi.img` —— 128 MiB UEFI 预启动镜像（由 `evergo-uefi-port` 编译打包），用 `fastboot flash boot_b` 刷入
+- `SILICIUM_UEFI.fd` —— 2 MiB UEFI 固件卷（stage1 hot-jump / 调试用，可选）
 - `Image` —— arm64 EFI-stub 内核（内嵌 initramfs），放到 ESP `/linux/Image`
 - `evergo.dtb` —— 外部设备树，放到 ESP `/linux/evergo.dtb`
 - `rootfs-<发行版>[-<edition>].simg` / `.img.gz` —— ext4 根文件系统
@@ -75,7 +78,7 @@
 
 概要：
 
-1. 用 `evergo-uefi-port` 的 `boot-uefi-v*.img` 刷入 `boot_b`；
+1. 用本仓库/Release 的 `boot-uefi.img` 刷入 `boot_b`（由固定 commit 的 `Evergo-Mainline/evergo-uefi-port` 编译并用 `scripts/pack-uefi-boot.py` 打包）；
 2. 按 DUAL-BOOT 用 `parted`/`sgdisk` 准备 `ubuntu`（ext4）与 `esp`（FAT32）分区；
 3. 把 `Image`、`evergo.dtb` 和 UniXNU 配置放入 ESP，把 rootfs 写入 `ubuntu` 分区；
 4. 重启进入 UEFI 菜单选择 `Evergo Linux`。
@@ -184,8 +187,13 @@ Ubuntu 24.04 主机（或 CI runner），需要：
 sudo apt-get install -y build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
   ccache bc bison flex libssl-dev libelf-dev libncurses-dev cpio gzip xz-utils zstd \
   bzip2 unzip file python3 device-tree-compiler ca-certificates curl \
-  debootstrap e2fsprogs qemu-user-static android-sdk-libsparse-utils
+  debootstrap e2fsprogs qemu-user-static android-sdk-libsparse-utils \
+  uuid-dev make git
 ```
+
+构建 UEFI 镜像还需要 **Android NDK r26+**（验证版本 r30；提供 `clang`/`lld`/`llvm-objcopy`），
+通过 `UEFI_NDK=/path/to/android-ndk-r30` 或 `ANDROID_NDK_ROOT` 指定；UEFI 源与 `deps.lock`
+依赖树会自动拉取到 `out/`。
 
 ### 一句话构建
 
@@ -193,7 +201,13 @@ sudo apt-get install -y build-essential gcc-aarch64-linux-gnu binutils-aarch64-l
 # 完整构建（内核 + DTB + 指定发行版 rootfs）
 DISTRO=ubuntu EDITION=desktop ./build.sh
 
-# 只构建 UEFI 内核产物 Image + evergo.dtb（需要提供含 e2fsprogs 的 rootfs 供 initramfs 收集工具）
+# 加上 UEFI 固件编译与打包
+UEFI=1 DISTRO=ubuntu EDITION=desktop UEFI_NDK=$HOME/android-ndk-r30 ./build.sh
+
+# 只构建 UEFI 镜像 boot-uefi.img + SILICIUM_UEFI.fd（无需 root）
+UEFI_ONLY=1 UEFI_NDK=$HOME/android-ndk-r30 ./build.sh
+
+# 只构建内核产物 Image + evergo.dtb（需要提供含 e2fsprogs 的 rootfs 供 initramfs 收集工具）
 KERNEL_ONLY=1 INITRAMFS_ROOTFS=$PWD/rootfs-alpine ./build.sh
 
 # 只构建 rootfs（不编译内核；CI 的 rootfs job 使用此模式）
@@ -209,6 +223,8 @@ out/esp/linux/         # 上述两者的 ESP 拷贝目录
 out/rootfs.img         # ext4 rootfs（LABEL=evergo）
 out/rootfs.img.gz      # gzip 原始镜像
 out/rootfs.simg        # Android sparse 镜像
+out/boot-uefi.img      # 128 MiB UEFI 预启动镜像（刷 boot_b）
+out/SILICIUM_UEFI.fd   # 2 MiB UEFI 固件卷（stage1 hot-jump/调试）
 out/SHA256SUMS
 ```
 
@@ -222,20 +238,27 @@ out/SHA256SUMS
 | `ROOTFS_MB` | 见下 | minimal 6144 / xfce 8192 / phosh 10240 / desktop 12288 MiB |
 | `KERNEL_ONLY` | `0` | `1` = 只构建 `Image` + `evergo.dtb` |
 | `ROOTFS_ONLY` | `0` | `1` = 只构建 rootfs 镜像 |
+| `UEFI_ONLY` | `0` | `1` = 只构建 `boot-uefi.img` + `SILICIUM_UEFI.fd`（无需 root） |
+| `UEFI` | `0` | `1` = 完整构建时附带 UEFI 固件与 boot 镜像 |
+| `UEFI_NDK` | `ANDROID_NDK_ROOT` | Android NDK r26+（验证 r30）根目录 |
+| `UEFI_COMMIT` | 验证过的 pin | `Evergo-Mainline/evergo-uefi-port` 提交（见 [build.sh](build.sh)） |
 | `INITRAMFS_ROOTFS` | — | `KERNEL_ONLY=1` 时提供含 `e2fsck`/`resize2fs` 的 rootfs（如 Alpine minirootfs） |
 | `CAMERA_USERLAND` | `auto` | `auto` = Ubuntu desktop 自动构建相机用户态；`on`/`off` 强制开关 |
 
 > 🧬 内核固定到 [`Evergo-Mainline/linux_evergo`](https://github.com/Evergo-Mainline/linux_evergo)
-> 的验证过的提交（见 [build.sh](build.sh) 里的 `KERNEL_COMMIT`），保证可复现。
+> 的验证提交（见 [build.sh](build.sh) 里的 `KERNEL_COMMIT`）；UEFI 固件固定到
+> [`Evergo-Mainline/evergo-uefi-port`](https://github.com/Evergo-Mainline/evergo-uefi-port) 的
+> 验证提交（`UEFI_COMMIT`），保证可复现。
 
 ### CI
 
 GitHub Actions 全自动：
 
-1. `plan` —— 静态校验脚本并计算 distro/edition 矩阵（无内存变体）；
+1. `plan` —— 静态校验脚本（含 UEFI 打包模板）并计算 distro/edition 矩阵（无内存变体）；
 2. `kernel` —— `KERNEL_ONLY=1` 只编译一次内核，产出 `Image` + `evergo.dtb`；
 3. `rootfs` —— 各发行版/edition 并行 `ROOTFS_ONLY=1` 构建 rootfs（Ubuntu desktop 自动构建相机用户态）；
-4. `release` —— 汇总产物、过滤 >2 GiB 文件、生成 `SHA256SUMS`，统一发布 `build-<N>` Release。
+4. `uefi` —— 拉取固定 commit 的 `evergo-uefi-port` 与 `deps.lock` 依赖树，用 Android NDK r30 编译 2 MiB FD + BootShim，产出 `boot-uefi.img` + `SILICIUM_UEFI.fd`；
+5. `release` —— 汇总全部产物（含 UEFI）、过滤 >2 GiB 文件、生成 `SHA256SUMS`，统一发布 `build-<N>` Release。
 
 ---
 
@@ -288,7 +311,8 @@ evergo-info            # 一屏系统概览
 
 | 贡献 | 来源 |
 |:---|:---|
-| 🧠 内核移植 | [Evergo-Mainline/linux_evergo](https://github.com/Evergo-Mainline/linux_evergo) · [KevinLmK0702/linux-evergo](https://github.com/KevinLmK0702/linux-evergo) |
+| 🧠 内核移植 | [Evergo-Mainline/linux_evergo](https://github.com/Evergo-Mainline/linux_evergo) |
+| 🧱 UEFI 启动链 | [Evergo-Mainline/evergo-uefi-port](https://github.com/Evergo-Mainline/evergo-uefi-port)（Mu-Silicium + UniXNU） |
 | 🐧 Arch 根文件系统 | [Arch Linux ARM](https://archlinuxarm.org/) |
 | 💡 分区扩容思路 | [GengWei1997/linux-xiaomi-raphael-uboot](https://github.com/GengWei1997/linux-xiaomi-raphael-uboot) · [postmarketOS](https://postmarketos.org/) |
 | 🔧 MT6833 主线化起点 | Poco M3 Pro 5G（camellia）项目 |

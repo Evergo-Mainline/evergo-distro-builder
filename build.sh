@@ -15,6 +15,13 @@
 #   rootfs.img              <distribution> on ext4 (LABEL=evergo), size from ROOTFS_MB
 #   rootfs.img.gz           gzip image for dd/TWRP/SSH transfer
 #   rootfs.simg             Android sparse image (fastboot -S compatible)
+#   boot-uefi.img           128 MiB Android boot v2 image for boot_b (UEFI + BootShim)
+#   SILICIUM_UEFI.fd        2 MiB UEFI firmware volume (stage1 hot-jump / debugging)
+#
+# The UEFI firmware is compiled from the pinned Evergo-Mainline/evergo-uefi-port
+# checkout (scripts/fetch-deps.sh + build.sh + build-shim.sh) and packaged by
+# scripts/pack-uefi-boot.py using config/uefi/ templates.  Set UEFI_ONLY=1 to build
+# only the UEFI outputs, or UEFI=1 to include them in a normal build.
 #
 # The initramfs mounts the dedicated dual-boot GPT partition (/dev/sdc60, PARTLABEL
 # ubuntu) when present and falls back to the legacy single-system loop0 offset on
@@ -45,18 +52,28 @@ Environment:
                 (default: minimal 6144, xfce 8192, phosh 10240, desktop 12288)
   KERNEL_ONLY   1 = build Image + evergo.dtb only (skip distribution rootfs)
   ROOTFS_ONLY   1 = build rootfs images only (skip kernel + initramfs)
+  UEFI_ONLY     1 = build boot-uefi.img + SILICIUM_UEFI.fd only
+  UEFI          1 = also build the UEFI images in a normal build (default: 0)
   INITRAMFS_ROOTFS
                 rootfs tree providing e2fsck/resize2fs for the initramfs;
                 required with KERNEL_ONLY=1 when the build host lacks them
   KERNEL_REPO   kernel git URL        (default: Evergo-Mainline/linux_evergo)
   KERNEL_COMMIT kernel commit to pin  (default: validated camera-clean tip)
+  UEFI_REPO     UEFI port git URL     (default: Evergo-Mainline/evergo-uefi-port)
+  UEFI_COMMIT   UEFI commit to pin    (default: validated evergo-uefi-port tip)
+  UEFI_SRC      reuse an existing evergo-uefi-port checkout if set
+  UEFI_WORKDIR  prepared UEFI dependency tree (default: out/work/uefi-tree)
+  UEFI_SKIP_FETCH 1 = reuse UEFI_WORKDIR without running scripts/fetch-deps.sh
+  UEFI_NDK      Android NDK r26+ root dir (or set ANDROID_NDK_ROOT/ANDROID_NDK_HOME)
+  UEFI_BUILD_LABEL / UEFI_BUILD_DATE  stamp metadata written into boot-uefi.img
   CAMERA_USERLAND auto | on | off     (default: auto; on for Ubuntu desktop)
                 on  = build/install libcamera + PipeWire SPA + Snapshot helper
                 off = kernel/config/udev only, skip camera userland build
   MIRROR_HOST   package/rootfs mirror for Alpine tools and distro scripts
   ARCH_TARBALL  reuse a downloaded Arch Linux ARM rootfs tarball
 
-Outputs (in out/): Image, evergo.dtb, esp/linux/, rootfs.img, rootfs.img.gz, rootfs.simg
+Outputs (in out/): Image, evergo.dtb, esp/linux/, rootfs.img, rootfs.img.gz,
+                   rootfs.simg, boot-uefi.img, SILICIUM_UEFI.fd
 Docs: docs/BUILDING.md, docs/DUAL-BOOT.md
 EOF
 }
@@ -74,11 +91,24 @@ KERNEL_BRANCH="${KERNEL_BRANCH:-master}"
 # Pinning by SHA keeps builds reproducible.
 KERNEL_COMMIT="${KERNEL_COMMIT:-e0ba36305cc980f15a7c31db4642a36c65102974}"
 KERNEL_SRC="${KERNEL_SRC:-}"             # reuse an existing checkout if set
+UEFI_REPO="${UEFI_REPO:-https://github.com/Evergo-Mainline/evergo-uefi-port.git}"
+# Pinned evergo-uefi-port commit that produced the hardware-validated UEFI images
+# (v76+ UFS/menu/Android-slot optimisations).  The UEFI dependency tree is pinned
+# separately by the UEFI repository's deps.lock.
+UEFI_COMMIT="${UEFI_COMMIT:-7043f1827bd0c1d5bcdc72202ac9470e753347d2}"
+UEFI_SRC="${UEFI_SRC:-}"                 # reuse an existing UEFI checkout if set
+UEFI_WORKDIR="${UEFI_WORKDIR:-}"         # default: $WORK/uefi-tree
+UEFI_SKIP_FETCH="${UEFI_SKIP_FETCH:-0}"  # 1 = reuse an already prepared UEFI tree
+UEFI_NDK="${UEFI_NDK:-${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}}"
+UEFI_BUILD_LABEL="${UEFI_BUILD_LABEL:-}" # default: uefi-<UEFI commit short>
+UEFI_BUILD_DATE="${UEFI_BUILD_DATE:-}"   # default: packer UTC date
 PANEL="${PANEL:-auto}"                    # auto = let the kernel/UEFI identify it
 EDITION="${EDITION:-minimal}"             # minimal | xfce | desktop | phosh
 DISTRO="${DISTRO:-arch}"                  # arch | debian | ubuntu | fedora
 KERNEL_ONLY="${KERNEL_ONLY:-0}"
 ROOTFS_ONLY="${ROOTFS_ONLY:-0}"
+UEFI_ONLY="${UEFI_ONLY:-0}"
+UEFI="${UEFI:-0}"
 INITRAMFS_ROOTFS="${INITRAMFS_ROOTFS:-}"
 ARCH_TARBALL="${ARCH_TARBALL:-}"          # reuse a downloaded Arch ARM rootfs tarball
 CAMERA_USERLAND="${CAMERA_USERLAND:-auto}"  # auto | on | off (camera userspace build)
@@ -96,6 +126,10 @@ case "$CAMERA_USERLAND" in
 esac
 if [ "$KERNEL_ONLY" = 1 ] && [ "$ROOTFS_ONLY" = 1 ]; then
     echo "!! KERNEL_ONLY=1 and ROOTFS_ONLY=1 are mutually exclusive" >&2
+    exit 1
+fi
+if [ "$UEFI_ONLY" = 1 ] && { [ "$KERNEL_ONLY" = 1 ] || [ "$ROOTFS_ONLY" = 1 ]; }; then
+    echo "!! UEFI_ONLY=1 cannot be combined with KERNEL_ONLY=1 or ROOTFS_ONLY=1" >&2
     exit 1
 fi
 # graphical editions need more room than the minimal image
@@ -138,7 +172,7 @@ export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
 # minute kernel build, which is why every run recompiled from scratch.
 # A wrapper named exactly "${CROSS_COMPILE}gcc" catches both the kbuild
 # invocation and the direct one used to build wmt-init.
-if command -v ccache >/dev/null 2>&1; then
+if [ "$UEFI_ONLY" != 1 ] && command -v ccache >/dev/null 2>&1; then
     mkdir -p "$WORK/cctools"
     REAL_GCC="$(command -v "${CROSS_COMPILE}gcc" || true)"
     REAL_CC="$(command -v "${CROSS_COMPILE}cc" || true)"
@@ -163,9 +197,11 @@ fi
 
 # Some steps (chroot, loopdev/losetup) need root.  Locally the build usually runs as
 # root; in CI it is invoked under sudo.  If neither, re-exec through sudo so a plain
-# `./build.sh` still works for an unprivileged user.
+# `./build.sh` still works for an unprivileged user.  UEFI-only builds do not need root.
+NEED_ROOT=1
+[ "$UEFI_ONLY" = 1 ] && NEED_ROOT=0
 EVERGO_SUDO=""
-if [ "$(id -u)" != "0" ]; then
+if [ "$NEED_ROOT" = 1 ] && [ "$(id -u)" != "0" ]; then
     if command -v sudo >/dev/null 2>&1; then
         exec sudo -E env "PATH=$PATH" "HOME=$HOME" "$0" "$@"
     fi
@@ -177,11 +213,16 @@ say() { printf '\n\033[1;36m▶ %s\033[0m \033[2m%s\033[0m\n' "$*" "$(date +%H:%
 BUILD_T0=${SECONDS:-0}
 ok()   { printf '  \033[1;32m✔\033[0m %s\n' "$*"; }
 
-say "evergo build · 🐧 ${DISTRO} · ${EDITION} · panel ${PANEL%%,*} · $( [ "$ROOTFS_ONLY" = 1 ] && echo rootfs-only || echo "$( [ "$KERNEL_ONLY" = 1 ] && echo kernel-only || echo full )" )"
+if [ "$UEFI_ONLY" = 1 ]; then MODE_LABEL=uefi-only
+elif [ "$ROOTFS_ONLY" = 1 ]; then MODE_LABEL=rootfs-only
+elif [ "$KERNEL_ONLY" = 1 ]; then MODE_LABEL=kernel-only
+elif [ "$UEFI" = 1 ]; then MODE_LABEL=full+uefi
+else MODE_LABEL=full; fi
+say "evergo build · 🐧 ${DISTRO} · ${EDITION} · panel ${PANEL%%,*} · ${MODE_LABEL}"
 warn() { printf '  \033[1;33m▲\033[0m %s\n' "$*"; }
 
 # --------------------------------------------------------------- kernel -----
-if [ "$ROOTFS_ONLY" != 1 ]; then
+if [ "$ROOTFS_ONLY" != 1 ] && [ "$UEFI_ONLY" != 1 ]; then
 say "kernel source"
 if [ -n "$KERNEL_SRC" ] && [ -d "$KERNEL_SRC" ]; then
     L="$KERNEL_SRC"; echo "  reusing $L"
@@ -430,6 +471,8 @@ if [ "$KERNEL_ONLY" = 1 ]; then
     [ -d "$INITRAMFS_ROOTFS" ] || {
         echo "  !! KERNEL_ONLY=1 needs INITRAMFS_ROOTFS=<dir with e2fsprogs>"; exit 1; }
     say "kernel-only build: distribution rootfs skipped"
+elif [ "$UEFI_ONLY" = 1 ]; then
+    say "uefi-only build: distribution rootfs skipped"
 else
 say "rootfs: $DISTRO"
 
@@ -803,7 +846,7 @@ ls -l "$OUT"/rootfs.* | awk '{printf "  %-24s %s bytes\n", $9, $5}'
 fi  # KERNEL_ONLY
 
 # ------------------------------------------------------------- initramfs ----
-if [ "$ROOTFS_ONLY" != 1 ]; then
+if [ "$ROOTFS_ONLY" != 1 ] && [ "$UEFI_ONLY" != 1 ]; then
 say "initramfs (mount rootfs, switch_root)"
 IR="$WORK/initramfs"
 rm -rf "$IR"; mkdir -p "$IR"/{bin,dev,proc,sys,tmp,run,newroot,usr/lib}
@@ -1140,23 +1183,105 @@ ls -l "$OUT/Image" "$OUT/evergo.dtb" "$OUT/esp/linux/Image" "$OUT/esp/linux/ever
 
 fi  # ROOTFS_ONLY != 1
 
+# ---------------------------------------------------------------- uefi ------
+# Build the evergo-uefi-port firmware and package it into the hardware-validated
+# 128 MiB boot_b layout.  The UEFI firmware boots the Linux Image/DTB from the
+# ESP; it is independent of the kernel/rootfs jobs.
+if [ "$UEFI_ONLY" = 1 ] || [ "$UEFI" = 1 ]; then
+say "UEFI firmware (evergo-uefi-port)"
+if [ -n "$UEFI_SRC" ]; then
+    [ -d "$UEFI_SRC" ] || { echo "  !! UEFI_SRC=$UEFI_SRC does not exist" >&2; exit 1; }
+    U="$(cd "$UEFI_SRC" && pwd)"
+    echo "  reusing $U"
+else
+    U="$SRC/evergo-uefi-port"
+    if [ ! -d "$U/.git" ]; then
+        mkdir -p "$U"
+        git -C "$U" init -q .
+        git -C "$U" remote add origin "$UEFI_REPO"
+    fi
+    if ! git -C "$U" cat-file -e "$UEFI_COMMIT^{commit}" 2>/dev/null; then
+        if ! git -C "$U" fetch --depth 1 origin "$UEFI_COMMIT"; then
+            echo "  !! could not fetch UEFI commit $UEFI_COMMIT from $UEFI_REPO" >&2
+            echo "     point UEFI_SRC at a checkout or fix network access" >&2
+            exit 1
+        fi
+    fi
+    git -C "$U" checkout -q "$UEFI_COMMIT" || {
+        echo "  !! could not check out UEFI commit $UEFI_COMMIT" >&2; exit 1; }
+    echo "  using pinned UEFI commit $UEFI_COMMIT"
+fi
+
+UEFI_TREE="${UEFI_WORKDIR:-$WORK/uefi-tree}"
+case "$UEFI_TREE" in
+    /*) ;;
+    *) UEFI_TREE="$(pwd)/$UEFI_TREE" ;;
+esac
+if [ "$UEFI_SKIP_FETCH" = 1 ]; then
+    echo "  UEFI_SKIP_FETCH=1: reusing $UEFI_TREE"
+else
+    echo "  fetching pinned UEFI dependencies into $UEFI_TREE"
+    ( cd "$U" && bash scripts/fetch-deps.sh --workdir "$UEFI_TREE" --jobs "$(nproc)" )
+fi
+[ -f "$UEFI_TREE/Platforms/Xiaomi/evergoPkg/evergo.dsc" ] || {
+    echo "  !! $UEFI_TREE is not a prepared evergo UEFI tree" >&2; exit 1; }
+
+UEFI_NDK_ARGS=()
+if [ -n "$UEFI_NDK" ]; then
+    [ -d "$UEFI_NDK" ] || { echo "  !! UEFI_NDK=$UEFI_NDK does not exist" >&2; exit 1; }
+    export ANDROID_NDK_ROOT="$UEFI_NDK"
+    UEFI_NDK_ARGS=(--ndk "$UEFI_NDK")
+fi
+
+UEFI_FD="$WORK/uefi/SILICIUM_UEFI.fd"
+UEFI_SHIM="$WORK/uefi/BootShim.bin"
+mkdir -p "$WORK/uefi"
+( cd "$U" && bash scripts/build.sh --tree "$UEFI_TREE" --out "$UEFI_FD" ${UEFI_NDK_ARGS[@]+"${UEFI_NDK_ARGS[@]}"} )
+( cd "$U" && bash scripts/build-shim.sh --tree "$UEFI_TREE" --out "$UEFI_SHIM" ${UEFI_NDK_ARGS[@]+"${UEFI_NDK_ARGS[@]}"} )
+
+UEFI_DTB="$UEFI_TREE/Resources/DTBs/evergo.dtb"
+[ -f "$UEFI_DTB" ] || { echo "  !! missing UEFI DTB: $UEFI_DTB" >&2; exit 1; }
+if [ -z "$UEFI_BUILD_LABEL" ]; then
+    UEFI_BUILD_LABEL="uefi-$(git -C "$U" rev-parse --short HEAD 2>/dev/null || echo local)"
+fi
+[ -n "$UEFI_BUILD_DATE" ] || UEFI_BUILD_DATE="$(date -u +%F)"
+python3 "$HERE/scripts/pack-uefi-boot.py" \
+    --fd "$UEFI_FD" \
+    --shim "$UEFI_SHIM" \
+    --dtb "$UEFI_DTB" \
+    --template-dir "$HERE/config/uefi" \
+    --build-label "$UEFI_BUILD_LABEL" \
+    --stamp-date "$UEFI_BUILD_DATE" \
+    --out "$OUT/boot-uefi.img"
+install -m 0644 "$UEFI_FD" "$OUT/SILICIUM_UEFI.fd"
+ls -l "$OUT/boot-uefi.img" "$OUT/SILICIUM_UEFI.fd"
+fi  # UEFI_ONLY or UEFI
+
 say "artifacts"
-ls -l "$OUT/Image" "$OUT/evergo.dtb" "$OUT"/rootfs.img "$OUT"/rootfs.img.gz "$OUT"/rootfs.simg 2>/dev/null \
+ls -l "$OUT/Image" "$OUT/evergo.dtb" "$OUT"/rootfs.img "$OUT"/rootfs.img.gz "$OUT"/rootfs.simg \
+    "$OUT/boot-uefi.img" "$OUT/SILICIUM_UEFI.fd" 2>/dev/null \
     | awk '{printf "  %-28s %s bytes\n", $9, $5}' || true
 cat > "$OUT/SHA256SUMS" <<'EOF'
 EOF
-( cd "$OUT" && sha256sum Image evergo.dtb rootfs.img rootfs.img.gz rootfs.simg 2>/dev/null >> SHA256SUMS || true )
+( cd "$OUT" && sha256sum Image evergo.dtb rootfs.img rootfs.img.gz rootfs.simg \
+    boot-uefi.img SILICIUM_UEFI.fd 2>/dev/null >> SHA256SUMS || true )
 cat "$OUT/SHA256SUMS"
 
 say "next steps"
 if [ -f "$OUT/Image" ] || [ -f "$OUT/evergo.dtb" ]; then
     cat <<'MSG'
-  UEFI boot: copy out/esp/linux/Image and out/esp/linux/evergo.dtb to the ESP:
+  ESP: copy out/esp/linux/Image and out/esp/linux/evergo.dtb to the ESP:
       mount /dev/sdc61 /mnt/esp      # FAT32 ESP, PARTLABEL=esp
       cp out/esp/linux/* /mnt/esp/linux/
       umount /mnt/esp
-  The UEFI boot_b image is built separately from evergo-uefi-port; see
-  docs/DUAL-BOOT.md for the full partition, ESP and Android/Linux slot setup.
+MSG
+fi
+if [ -f "$OUT/boot-uefi.img" ]; then
+    cat <<'MSG'
+  UEFI boot slot: flash out/boot-uefi.img to boot_b (fastboot, NOT dd from Ubuntu):
+      fastboot flash boot_b boot-uefi.img
+      fastboot --set-active=b
+  Boot menu: Evergo Linux / Android (Slot A) / UniXNU.
 MSG
 fi
 if [ -f "$OUT/rootfs.simg" ] || [ -f "$OUT/rootfs.img.gz" ]; then
@@ -1177,7 +1302,7 @@ MSG
 
 say "done"
 printf '  🎉 build finished in %ss\n' "$((SECONDS-BUILD_T0))"
-for f in "$OUT/Image" "$OUT/evergo.dtb" "$OUT/rootfs.simg"; do
+for f in "$OUT/Image" "$OUT/evergo.dtb" "$OUT/rootfs.simg" "$OUT/boot-uefi.img" "$OUT/SILICIUM_UEFI.fd"; do
     [ -f "$f" ] && printf '  📦 %-24s %s bytes\n' "$(basename "$f")" "$(stat -c%s "$f")"
 done
 printf '  💾 %s\n' "$OUT"

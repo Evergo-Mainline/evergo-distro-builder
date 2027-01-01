@@ -23,8 +23,8 @@
 
 ## 架构概览
 
-当前启动链是 **UEFI + ESP + 外部 DTB**（由 `evergo-uefi-port` 提供 `boot_b` 预启动镜像），
-本仓库只负责构建内核产物和发行版 rootfs：
+当前启动链是 **UEFI + ESP + 外部 DTB**。`evergo-uefi-port`（UEFI 菜单/Android 槽切换/
+外部 DTB 合并）也由本仓库拉取固定提交并编译，打包成 `boot-uefi.img` 刷入 `boot_b`：
 
 ```
 build.sh
@@ -34,7 +34,9 @@ build.sh
   ├─ 3. initramfs 内联 busybox + e2fsck/resize2fs → 内嵌进 Image
   ├─ 4. rootfs    scripts/distro-<name>.sh → overlay → (Ubuntu desktop 相机用户态)
   │               → mke2fs -d → rootfs.img / .img.gz / .simg
-  └─ 5. 产物      out/Image + out/evergo.dtb (+ out/esp/linux/ 拷贝目录)
+  ├─ 5. UEFI      pinned evergo-uefi-port → fetch-deps.sh → build.sh → build-shim.sh
+  │               → pack-uefi-boot.py → boot-uefi.img / SILICIUM_UEFI.fd
+  └─ 6. 产物      out/Image + out/evergo.dtb + out/esp/linux/ + out/boot-uefi.img
 ```
 
 **关键设计**：
@@ -63,12 +65,14 @@ Fork 仓库 → **Actions** → 「build evergo images」→ **Run workflow**。
 ### 流水线结构
 
 ```
-plan（静态校验 + 生成 distro/edition 矩阵）
+plan（静态校验脚本/模板 + 生成 distro/edition 矩阵）
   ├─ kernel  （KERNEL_ONLY=1 + Alpine minirootfs 提供 e2fsck/resize2fs）
   │            → out/Image + out/evergo.dtb → artifact evergo-kernel
-  └─ rootfs  （矩阵：各发行版/edition，ROOTFS_ONLY=1，不编译内核）
-               → rootfs-<distro>[-<edition>].simg/.img.gz
-               → artifact evergo-rootfs-<distro>[-<edition>]
+  ├─ rootfs  （矩阵：各发行版/edition，ROOTFS_ONLY=1，不编译内核）
+  │            → rootfs-<distro>[-<edition>].simg/.img.gz
+  │            → artifact evergo-rootfs-<distro>[-<edition>]
+  └─ uefi    （UEFI_ONLY=1；拉取 pinned evergo-uefi-port、deps.lock 依赖树与 Android NDK r30）
+               → boot-uefi.img + SILICIUM_UEFI.fd → artifact evergo-uefi
 release（单 job，下载全部 evergo-* artifacts）
   → 过滤 >2 GiB 的单个文件（保留在 workflow artifacts）
   → 生成 SHA256SUMS，统一发布 tag build-<run_number>
@@ -82,10 +86,14 @@ release（单 job，下载全部 evergo-* artifacts）
 - `rootfs` job 用 `ROOTFS_ONLY=1` 独立构建，不依赖 `kernel` job，也不再按 RAM 变体重复构建。
   Ubuntu desktop job 由 `CAMERA_USERLAND=auto` 自动触发相机用户态（libcamera 0.8 + PipeWire SPA +
   Snapshot helper）构建。
+- `uefi` job 用 `UEFI_ONLY=1` 拉取固定 commit 的 `Evergo-Mainline/evergo-uefi-port`，运行其
+  `scripts/fetch-deps.sh`、`build.sh`、`build-shim.sh`，再用 `scripts/pack-uefi-boot.py` 和
+  `config/uefi/` 模板打包 `boot-uefi.img`；NDK r30 与 UEFI 依赖树使用 Actions cache 缓存。
 - GitHub Release 单 asset 上限 2 GiB：桌面 rootfs 的稀疏/压缩镜像通常超限，因此只上传到
-  workflow artifacts（保留 14 天）并在 Release 阶段打印 `::warning::`；`Image`、`evergo.dtb`
-  和较小的 rootfs 始终进入 Release。
-- `plan` job 会先做脚本静态检查：`bash -n build.sh scripts/*.sh` 和 `python3 -m py_compile scripts/*.py`。
+  workflow artifacts（保留 14 天）并在 Release 阶段打印 `::warning::`；`boot-uefi.img`、
+  `SILICIUM_UEFI.fd`、`Image`、`evergo.dtb` 和较小的 rootfs 始终进入 Release。
+- `plan` job 会先做脚本静态检查：`bash -n build.sh scripts/*.sh`、`python3 -m py_compile scripts/*.py`，
+  并确认 `config/uefi/` 模板存在。
 
 ### 清理老 release
 
@@ -120,11 +128,21 @@ sudo apt install -y \
     ccache bc bison flex libssl-dev libelf-dev libncurses-dev \
     cpio gzip xz-utils zstd bzip2 unzip file python3 device-tree-compiler \
     ca-certificates curl debootstrap e2fsprogs qemu-user-static \
-    android-sdk-libsparse-utils
+    android-sdk-libsparse-utils uuid-dev make git
 ```
 
-构建需要 **root**（chroot / loop 等步骤；脚本会在非 root 时自动尝试 `sudo -E` 重新执行），
-且工作目录应位于原生 Linux 文件系统（`/mnt/*` 等 Windows 挂载不支持 `fchmod`，apt/dpkg 会失败）。
+还要安装 **Android NDK r26+**（验证版本 r30，提供 `clang`/`lld`/`llvm-objcopy`），
+把路径交给 `UEFI_NDK` 或 `ANDROID_NDK_ROOT`：
+
+```bash
+curl -LO https://dl.google.com/android/repository/android-ndk-r30-linux.zip
+unzip -q android-ndk-r30-linux.zip
+export UEFI_NDK="$PWD/android-ndk-r30"
+```
+
+普通内核/rootfs 构建需要 **root**（chroot / loop 等步骤；脚本会在非 root 时自动尝试 `sudo -E`
+重新执行）；`UEFI_ONLY=1` 不需要 root。工作目录应位于原生 Linux 文件系统（`/mnt/*` 等 Windows
+挂载不支持 `fchmod`，apt/dpkg 会失败）。
 
 ### 跑
 
@@ -135,7 +153,13 @@ cd evergo-distro-builder
 # 完整构建（内核 + DTB + rootfs）
 sudo DISTRO=debian EDITION=minimal ./build.sh
 
-# 只构建 UEFI 内核产物（需要含 e2fsprogs 的 rootfs 树）
+# 同时构建 UEFI 固件与 boot-uefi.img
+sudo UEFI=1 UEFI_NDK=$HOME/android-ndk-r30 DISTRO=debian EDITION=minimal ./build.sh
+
+# 只构建 UEFI 固件与 boot-uefi.img（无需 root）
+UEFI_ONLY=1 UEFI_NDK=$HOME/android-ndk-r30 ./build.sh
+
+# 只构建内核产物 Image + evergo.dtb（需要含 e2fsprogs 的 rootfs 树）
 sudo KERNEL_ONLY=1 INITRAMFS_ROOTFS=$PWD/rootfs-alpine ./build.sh
 
 # 只构建 rootfs（CI rootfs job 的方式）
@@ -145,6 +169,8 @@ sudo ROOTFS_ONLY=1 DISTRO=ubuntu EDITION=desktop ./build.sh
 ### 产物
 
 ```
+out/boot-uefi.img       128 MiB UEFI 预启动镜像（fastboot 刷 boot_b）
+out/SILICIUM_UEFI.fd    2 MiB UEFI 固件卷（stage1 hot-jump / 调试）
 out/Image               arm64 EFI-stub 内核（内嵌 initramfs）→ ESP /linux/Image
 out/evergo.dtb          外部设备树 → ESP /linux/evergo.dtb
 out/esp/linux/          上述两份文件的 ESP 拷贝目录
@@ -154,8 +180,8 @@ out/rootfs.simg         Android sparse 镜像（写入 ubuntu 分区用）
 out/SHA256SUMS          产物校验和（存在的文件）
 ```
 
-`evergo-uefi-port` 的 `boot-uefi-v*.img` 不在本仓库构建；部署与槽切换见
-[Android + Linux 双系统](DUAL-BOOT.md)。
+UEFI 源固定到 `build.sh` 中的 `UEFI_COMMIT`，依赖由 UEFI 仓库的 `deps.lock` 固定；
+部署与槽切换见 [Android + Linux 双系统](DUAL-BOOT.md)。
 
 ### 复用已下载的东西
 
@@ -257,6 +283,14 @@ Debian/Ubuntu 会预装并启用 `snapd` 且确保不被 mask（`build.sh` 也�
 | `ROOTFS_MB` | 按 edition | minimal 6144 / xfce 8192 / phosh 10240 / desktop 12288 |
 | `KERNEL_ONLY` | `0` | `1` = 只构建 `Image` + `evergo.dtb`，跳过发行版 rootfs |
 | `ROOTFS_ONLY` | `0` | `1` = 只构建 rootfs，跳过内核/initramfs |
+| `UEFI_ONLY` | `0` | `1` = 只构建 `boot-uefi.img` + `SILICIUM_UEFI.fd`（无需 root） |
+| `UEFI` | `0` | `1` = 完整构建时附带 UEFI 固件与 boot 镜像 |
+| `UEFI_REPO` / `UEFI_COMMIT` | Evergo-Mainline/evergo-uefi-port / 当前验证 pin | UEFI 源码地址与固定提交（见 `build.sh`） |
+| `UEFI_SRC` | *(空)* | 复用已有 `evergo-uefi-port` 源码树 |
+| `UEFI_WORKDIR` | `out/work/uefi-tree` | 已准备好的 UEFI 依赖树（fetch-deps.sh 的目标） |
+| `UEFI_SKIP_FETCH` | `0` | `1` = 跳过 `scripts/fetch-deps.sh`，复用 `UEFI_WORKDIR` |
+| `UEFI_NDK` | `ANDROID_NDK_ROOT` / `ANDROID_NDK_HOME` | Android NDK r26+（验证 r30）根目录 |
+| `UEFI_BUILD_LABEL` / `UEFI_BUILD_DATE` | `uefi-<UEFI commit short>` / UTC 日期 | 写入 `boot-uefi.img` padding 的 build stamp |
 | `INITRAMFS_ROOTFS` | *(空)* | `KERNEL_ONLY=1` 时含 `e2fsck`/`resize2fs` 的 rootfs 目录（如 Alpine minirootfs） |
 | `KERNEL_REPO` / `KERNEL_COMMIT` | Evergo-Mainline/linux_evergo / 当前验证 pin | 内核源码地址与固定提交（见 `build.sh`） |
 | `KERNEL_SRC` | *(空)* | 复用已有内核源码树（必须含当前 pin 的 DTS/配置特性） |
@@ -340,7 +374,7 @@ cp out/rootfs.img; gzip -9 -c > rootfs.img.gz; img2simg > rootfs.simg
 
 `-d` 直接目录生成，无需 loop 挂载。首次开机由 initramfs 的 `resize2fs` 扩展到所在分区。
 
-### 4. 打包 UEFI 产物
+### 4. 打包内核 ESP 产物
 
 ```bash
 # build.sh 内完成
@@ -350,8 +384,47 @@ install -m 0644 out/Image out/esp/linux/Image
 install -m 0644 out/evergo.dtb out/esp/linux/evergo.dtb
 ```
 
-`evergo-uefi-port` 的 `boot_b`（UEFI 菜单/Android 切换/外部 DTB 合并）不在本仓库构建；
 部署时把 `esp/linux/*` 复制到 ESP 的 `/linux/`，并确保 `/EFI/UniXNU/unixnu.toml` 存在。
+
+### 5. UEFI 固件与 `boot-uefi.img`
+
+`UEFI_ONLY=1` 或 `UEFI=1` 时执行：
+
+```bash
+# 1) 固定提交的源码（默认 out/src/evergo-uefi-port）
+# 2) 依赖树：scripts/fetch-deps.sh --workdir out/work/uefi-tree
+#    （按 deps.lock 拉取 Mu-Silicium/mu_basecore/UniXNU/OpenSSL 等）
+# 3) 编译 2 MiB 固件卷（热跳地址 0xB0000000, 0x200000）
+( cd "$U" && bash scripts/build.sh --tree "$UEFI_TREE" --ndk "$UEFI_NDK" --out out/work/uefi/SILICIUM_UEFI.fd )
+# 4) 链接 BootShim（ARM64 Image 头，LK 入口）
+( cd "$U" && bash scripts/build-shim.sh --tree "$UEFI_TREE" --ndk "$UEFI_NDK" --out out/work/uefi/BootShim.bin )
+# 5) 打包为 128 MiB boot_b 镜像
+python3 scripts/pack-uefi-boot.py \
+  --fd out/work/uefi/SILICIUM_UEFI.fd \
+  --shim out/work/uefi/BootShim.bin \
+  --dtb out/work/uefi-tree/Resources/DTBs/evergo.dtb \
+  --template-dir config/uefi \
+  --build-label "uefi-<UEFI commit short>" \
+  --out out/boot-uefi.img
+install -m 0644 out/work/uefi/SILICIUM_UEFI.fd out/SILICIUM_UEFI.fd
+```
+
+`config/uefi/` 保存从原厂 `boot_a` 提取的最小模板（2 KiB boot v2 header、appended vendor FDT、
+169925 B dt table、1600 B `AVB0` vbmeta、64 B `AVBf` footer），不携带 128 MiB 原厂镜像。
+`pack-uefi-boot.py` 会：
+
+- 将 BootShim 的 ARM64 `image_size` 补丁为 `len(shim) + len(fd)`；
+- 生成 `gzip(shim + fd) + vendor_fdt` 作为 kernel，`Resources/DTBs/evergo.dtb` 作为 ramdisk；
+- 写入 stock header（保留加载地址/命令行/`tags_addr`，更新各区域尺寸与 header_size=1660）；
+- 在 padding 中写入 `<<< evergo-build stamp=EVERGO366 build=... ... >>>` 明文戳；
+- 保留 `AVB0` 元数据与 128 MiB 末尾的 `AVBf` footer，并回读逐字节自检。
+
+未使用的 padding 以 0 填充（原验证主机脚本曾保留原厂镜像尾部旧 kernel 字节；这些字节在
+header 声明的区域之外，LK 不会读取）。`UEFI` 仓库的 `Resources/DTBs/evergo.dtb` 是 UEFI
+固件使用的 DTB（与内核构建出的 ESP 外部 `evergo.dtb` 不是同一个文件）；两者分别打包。
+
+`UEFI_SRC` 可复用本地 `evergo-uefi-port` 源码树；`UEFI_WORKDIR` + `UEFI_SKIP_FETCH=1` 可复用
+已准备的依赖树。`UEFI_NDK` 为空时，UEFI 脚本会搜索标准 Android SDK/NDK 路径。
 
 ---
 
@@ -451,7 +524,7 @@ initramfs 里没有 dropbear；需要救援时使用 DUAL-BOOT 的 TWRP/旧内�
 
 - 原厂 `misc` 是分区 1（LBA 8..135，512 KiB），低于 GPT `FirstUsableLBA=34`；
   UEFI 直接解析整盘 GPT 定位它。
-- `boot_a` = 原厂/Android boot，`boot_b` = UEFI 预启动镜像（`boot-uefi-v*.img`）；
+- `boot_a` = 原厂/Android boot，`boot_b` = UEFI 预启动镜像（`boot-uefi.img`）；
   `misc` 当前 active B 槽。从 Android 回 Linux 用 `fastboot --set-active=b`。
 - 详细 `parted`/`sgdisk` 步骤、ESP 部署与救援见 [Android + Linux 双系统](DUAL-BOOT.md)。
 
@@ -469,9 +542,10 @@ initramfs 优先选择 `/dev/sdc60` 等独立分区，找不到时才回退旧�
 
 ## 发版
 
-单个 `release` job（在 `plan`/`kernel`/`rootfs` 之后运行）：
+单个 `release` job（在 `plan`/`kernel`/`rootfs`/`uefi` 之后运行）：
 
-1. 下载全部 `evergo-*` artifacts（`Image`、`evergo.dtb`、各 `rootfs-*.simg/.img.gz`）；
+1. 下载全部 `evergo-*` artifacts（`boot-uefi.img`、`SILICIUM_UEFI.fd`、`Image`、`evergo.dtb`、
+   各 `rootfs-*.simg/.img.gz`）；
 2. 过滤单文件 >2 GiB 的资产并打印 warning（这些文件留在 workflow artifacts）；
 3. 在 `release/` 中生成 `SHA256SUMS`；
 4. 发布到 tag `build-<run_number>`，说明文件为 `.github/release-notes.md`。
@@ -480,6 +554,7 @@ initramfs 优先选择 `/dev/sdc60` 等独立分区，找不到时才回退旧�
 
 - [ ] `bash -n build.sh scripts/*.sh`、YAML 语法检查通过
 - [ ] 干净内核 worktree 上 `make olddefconfig` 通过，WiFi/BT/相机/squashfs 断言全部满足
+- [ ] `uefi` job 产出 `boot-uefi.img`（128 MiB，`ANDROID!`/`AVBf`/stamp）与 `SILICIUM_UEFI.fd`（2 MiB）
 - [ ] `kernel` job 产出 `Image` + `evergo.dtb`，DTB 含 `s5kjn1/imx355/ov16a1q`
 - [ ] 至少一个 rootfs job 通过，`dumpe2fs -h out/rootfs.img` 显示 `volume name: evergo`
 - [ ] 真机部署：ESP `/linux/Image`+`evergo.dtb` 与 `boot_b` 正常启动，SSH `root@169.254.42.1` 可登
