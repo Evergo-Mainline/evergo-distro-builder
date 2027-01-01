@@ -110,6 +110,10 @@ mkdir -p "$R/tmp"
 chmod 1777 "$R/tmp" 2>/dev/null || true
 
 STAGE="$R/tmp/evergo-camera"
+# Path of the same staging directory *inside* the chroot.  The host path
+# ($R/tmp/...) does not exist after chroot(); every command passed to
+# chroot_run() must use this path instead.
+CSTAGE="/tmp/evergo-camera"
 POLICY_RC="$R/usr/sbin/policy-rc.d"
 POLICY_CREATED=0
 cleanup() {
@@ -182,7 +186,7 @@ rm -rf /var/lib/apt/lists/*
 log "building libcamera 0.8 (evergo-cam)"
 chroot_run "
 set -e
-cd $STAGE/libcamera
+cd $CSTAGE/libcamera
 meson setup build \
     --prefix=/usr \
     --libdir=lib/aarch64-linux-gnu \
@@ -232,8 +236,8 @@ ldconfig 2>/dev/null || true
 log "building PipeWire SPA libcamera plugin (evergo-rotation)"
 chroot_run "
 set -e
-PW=$STAGE/pipewire
-OBJ=$STAGE/spa-obj
+PW=$CSTAGE/pipewire
+OBJ=$CSTAGE/spa-obj
 mkdir -p \$OBJ
 if [ -f /usr/include/spa-0.2/spa/support/plugin.h ]; then
     SPA_CFLAGS='-I/usr/include/spa-0.2'
@@ -246,7 +250,7 @@ for f in libcamera-manager.cpp libcamera-device.cpp libcamera-source.cpp; do
     g++ -std=c++20 -O2 -fPIC \$SPA_CFLAGS -I/usr/include/libcamera \
         -c \$PW/spa/plugins/libcamera/\$f -o \$OBJ/\${f%.cpp}.o
 done
-g++ -shared -Wl,-soname,libspa-libcamera.so -o $STAGE/libspa-libcamera.so \
+g++ -shared -Wl,-soname,libspa-libcamera.so -o $CSTAGE/libspa-libcamera.so \
     \$OBJ/*.o -lcamera -lcamera-base -lpthread
 "
 
@@ -264,8 +268,8 @@ log "building snapshot-video-scale helper"
 chroot_run "
 set -e
 gcc -shared -fPIC -O2 -Wall -Wextra \
-    -o $STAGE/libsnapshot-video-scale.so \
-    $STAGE/snapshot-video-scale.c -ldl
+    -o $CSTAGE/libsnapshot-video-scale.so \
+    $CSTAGE/snapshot-video-scale.c -ldl
 "
 mkdir -p "$R/usr/local/lib"
 install -m 0755 "$STAGE/libsnapshot-video-scale.so" \
