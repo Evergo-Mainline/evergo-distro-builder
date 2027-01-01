@@ -12,8 +12,10 @@ Redmi Note 11T 5G（`evergo` / `everpal`，MT6833 / 天玑 810）的 **mainline 
 |:---|:---|
 | `boot-uefi.img` | 128 MiB UEFI 预启动镜像（由 `evergo-uefi-port` 固定提交编译，刷入 `boot_b`） |
 | `SILICIUM_UEFI.fd` | 2 MiB UEFI 固件卷（stage1 hot-jump / 调试用） |
-| `Image` | arm64 EFI-stub 内核（内嵌 busybox initramfs）；放入 ESP `/linux/Image` |
-| `evergo.dtb` | 外部设备树（三摄/面板/触摸/内存节点）；放入 ESP `/linux/evergo.dtb` |
+| `esp.img` | 1 GiB FAT32（4096 字节扇区、LABEL=ESP）ESP 文件系统镜像，含 `/linux/Image`、`/linux/evergo.dtb`、`/EFI/UniXNU/unixnu.toml`；直接写入 `esp` 分区 |
+| `esp.img.gz` | `esp.img` 的 gzip 版本（传输用） |
+| `Image` | arm64 EFI-stub 内核（内嵌 busybox initramfs）；已包含在 `esp.img`，也可手动放入 ESP `/linux/Image` |
+| `evergo.dtb` | 外部设备树（三摄/面板/触摸/内存节点）；已包含在 `esp.img`，也可手动放入 ESP `/linux/evergo.dtb` |
 | `rootfs-<发行版>[-<edition>].simg` | ext4 根文件系统（`LABEL=evergo`），Android sparse 镜像 |
 | `rootfs-<发行版>[-<edition>].img.gz` | 同一 rootfs 的 gzip 原始镜像 |
 | `SHA256SUMS` | 本 Release 所有文件的 SHA-256 校验和 |
@@ -33,7 +35,7 @@ Redmi Note 11T 5G（`evergo` / `everpal`，MT6833 / 天玑 810）的 **mainline 
 > 外部 DTB，同一份 `Image` + `evergo.dtb` 适配 4 / 6 / 8 GiB 与两种面板（Tianma / CSOT）。
 >
 > 📏 **Release 单文件上限 2 GiB**：超过 2 GiB 的 rootfs 镜像只上传到 Actions workflow
-> artifacts（保留 14 天）并在 Release 中跳过；`Image`、`evergo.dtb` 与较小的 rootfs 始终发布。
+> artifacts（保留 14 天）并在 Release 中跳过；`esp.img`/`esp.img.gz`、`Image`、`evergo.dtb` 与较小的 rootfs 始终发布。
 
 ---
 
@@ -47,8 +49,18 @@ Redmi Note 11T 5G（`evergo` / `everpal`，MT6833 / 天玑 810）的 **mainline 
    写入 B 槽（UFS 写保护导致系统内不能 `dd` 写 boot 槽）。
 2. **分区**：保留/新建独立 `ubuntu`（ext4，`LABEL=evergo`）与 FAT32 `esp` 分区；
    双系统布局参考 DUAL-BOOT 的 `parted` 步骤。
-3. **ESP**：挂载 ESP 后放入 `/linux/Image`、`/linux/evergo.dtb` 以及 UEFI 的
-   `/EFI/UniXNU/` 配置。
+3. **ESP**：把 `esp.img`（1 GiB FAT32、4096 字节扇区、卷标 `ESP`）写入
+   `/dev/disk/by-partlabel/esp`（`/dev/sdc61`），**不要写整盘 `/dev/sdc`**；镜像已包含
+   `/linux/Image`、`/linux/evergo.dtb` 和 `/EFI/UniXNU/unixnu.toml`：
+
+   ```bash
+   # 会覆盖 ESP 原有全部文件，先备份自定义文件
+   dd if=esp.img of=/dev/disk/by-partlabel/esp bs=4M conv=fsync
+   # 或：gzip -dc esp.img.gz | dd of=/dev/disk/by-partlabel/esp bs=4M conv=fsync
+   ```
+
+   需要保留 ESP 上其他文件时，可挂载后手动复制 `Image`、`evergo.dtb` 与
+   `config/esp/unixnu.toml`（见 docs/DUAL-BOOT.md §5.4）。
 4. **rootfs**：把 `rootfs-*.simg`（或 `rootfs-*.img.gz` 解压后的 raw）写入 `ubuntu`
    分区（TWRP/adb 或 SSH `dd`），必要时 `e2fsck -f`。
 5. **启动**：重启进入 UEFI 菜单，选择 `Evergo Linux`；`Android (Slot A)` 返回 Android，

@@ -1,7 +1,9 @@
 name: 🏗️ build evergo images
 
-# Builds and publishes the UEFI firmware, kernel artifacts and per-distribution rootfs:
+# Builds and publishes the UEFI firmware, ESP filesystem image, kernel artifacts and
+# per-distribution rootfs:
 #   boot-uefi.img / SILICIUM_UEFI.fd           evergo-uefi-port firmware for boot_b / hot-jump
+#   esp.img / esp.img.gz                       1 GiB FAT32 ESP image (Image + evergo.dtb + UniXNU)
 #   Image / evergo.dtb                         kernel + external DTB for ESP /linux/
 #   rootfs-<distro>[-<edition>].simg/.img.gz   ext4 rootfs (LABEL=evergo)
 #
@@ -9,10 +11,12 @@ name: 🏗️ build evergo images
 # deps.lock tree, builds the 2 MiB FD + BootShim with the Android NDK r30, and packages
 # boot-uefi.img using scripts/pack-uefi-boot.py + config/uefi templates.
 # The kernel job compiles once (KERNEL_ONLY=1, Alpine minirootfs for e2fsck/resize2fs)
-# and uploads Image + evergo.dtb.  Rootfs jobs run independently with ROOTFS_ONLY=1;
-# there are no RAM variants because the same Image/DTB boots 4/6/8 GiB units (UEFI
-# merges the actual memory layout).  Ubuntu desktop automatically builds camera
-# userland (libcamera + PipeWire SPA + Snapshot helper).
+# and uploads Image + evergo.dtb.  The esp job downloads that kernel artifact and runs
+# ESP_ONLY=1 (scripts/make-esp-image.py) to build the FAT32/4096-byte-sector image
+# containing /linux/Image, /linux/evergo.dtb and /EFI/UniXNU/unixnu.toml.  Rootfs jobs
+# run independently with ROOTFS_ONLY=1; there are no RAM variants because the same
+# Image/DTB boots 4/6/8 GiB units (UEFI merges the actual memory layout).  Ubuntu
+# desktop automatically builds camera userland (libcamera + PipeWire SPA + Snapshot).
 #
 # Release assets: files <= 2 GiB are attached by the single release job; larger rootfs
 # images remain in workflow artifacts.  See docs/DUAL-BOOT.md for deployment.
@@ -79,6 +83,9 @@ jobs:
                    config/uefi/avb_footer.bin; do
             test -s "$f" || { echo "missing UEFI template $f"; exit 1; }
           done
+          test -s config/esp/unixnu.toml || { echo "missing config/esp/unixnu.toml"; exit 1; }
+          grep -q 'path = "/linux/Image"' config/esp/unixnu.toml || {
+            echo "config/esp/unixnu.toml has no /linux/Image entry"; exit 1; }
 
       - id: plan
         run: |
@@ -196,6 +203,66 @@ jobs:
         with:
           name: evergo-kernel
           path: kernel/*
+          retention-days: 14
+
+  esp:
+    needs: [plan, kernel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    name: esp / esp.img
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: download kernel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: evergo-kernel
+          path: prebuilt
+
+      - name: build ESP image
+        run: |
+          set -e
+          chmod +x build.sh scripts/*.sh scripts/*.py
+          ESP_ONLY=1 \
+          ESP_IMAGE="$PWD/prebuilt/Image" \
+          ESP_DTB="$PWD/prebuilt/evergo.dtb" \
+          ./build.sh
+          mkdir -p esp
+          cp out/esp.img esp/esp.img
+          cp out/esp.img.gz esp/esp.img.gz
+          ls -l esp/
+
+      - name: verify ESP artifacts
+        run: |
+          set -e
+          python3 scripts/make-esp-image.py --check esp/esp.img \
+            --image prebuilt/Image \
+            --dtb prebuilt/evergo.dtb \
+            --config config/esp/unixnu.toml
+          gzip -t esp/esp.img.gz
+          gzip -dc esp/esp.img.gz | cmp - esp/esp.img
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct
+          p = Path('esp/esp.img')
+          assert p.stat().st_size == 1073741824, p.stat().st_size
+          with p.open('rb') as f:
+              b = f.read(4096)
+          assert struct.unpack_from('<H', b, 11)[0] == 4096
+          assert b[13] == 1
+          assert b[71:82].rstrip() == b'ESP'
+          assert b[82:90] == b'FAT32   '
+          assert b[510:512] == b'\x55\xaa'
+          print('ESP artifacts OK:', p.stat().st_size,
+                Path('esp/esp.img.gz').stat().st_size)
+          PY
+          sha256sum esp/*
+
+      - name: upload ESP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: evergo-esp
+          path: esp/*
           retention-days: 14
 
   rootfs:
@@ -358,8 +425,8 @@ jobs:
           retention-days: 14
 
   release:
-    needs: [plan, kernel, rootfs, uefi]
-    if: ${{ !cancelled() && (needs.kernel.result == 'success' || needs.uefi.result == 'success') && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
+    needs: [plan, kernel, rootfs, uefi, esp]
+    if: ${{ !cancelled() && (needs.kernel.result == 'success' || needs.uefi.result == 'success' || needs.esp.result == 'success') && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     name: release
     steps:

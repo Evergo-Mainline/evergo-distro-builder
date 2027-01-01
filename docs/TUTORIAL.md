@@ -42,6 +42,10 @@
 ### 文件命名规则
 
 ```
+boot-uefi.img                          ← 128 MiB UEFI 预启动镜像（刷入 boot_b）
+SILICIUM_UEFI.fd                       ← 2 MiB UEFI 固件卷（可选，调试用）
+esp.img                                ← 1 GiB FAT32 ESP 镜像（含 Image/evergo.dtb/UniXNU）
+esp.img.gz                             ← esp.img 的 gzip 版本（传输用）
 Image                                  ← arm64 EFI-stub 内核（内嵌 initramfs）
 evergo.dtb                             ← 外部设备树（含三摄/面板/触摸）
 rootfs-<发行版>[-<edition>].img.gz     ← ext4 根文件系统（LABEL=evergo）
@@ -82,15 +86,18 @@ certutil -hashfile rootfs-ubuntu-desktop.img.gz SHA256
 1. **UEFI 预启动镜像**：使用本 Release 的 `boot-uefi.img`（由 `evergo-uefi-port` 固定提交编译），
    在 fastboot 下写入 B 槽（`fastboot flash boot_b boot-uefi.img`）；
 2. **分区**：按 DUAL-BOOT 准备 `ubuntu`（ext4）与 `esp`（FAT32）分区；
-3. **ESP**：放入 `/linux/Image`、`/linux/evergo.dtb` 以及 UniXNU 配置：
+3. **ESP**：把 Release/构建产出的 `esp.img`（或 `esp.img.gz`，1 GiB FAT32、4096 字节扇区、
+   卷标 `ESP`，已包含 `/linux/Image`、`/linux/evergo.dtb`、`/EFI/UniXNU/unixnu.toml`）写入
+   1 GiB 的 `esp` 分区（`/dev/sdc61`，`PARTLABEL=esp`），**不要写整盘 `/dev/sdc`**：
 
    ```bash
-   mount /dev/sdc61 /mnt/esp        # ESP，PARTLABEL=esp
-   mkdir -p /mnt/esp/linux
-   cp Image evergo.dtb /mnt/esp/linux/
-   sync
-   umount /mnt/esp
+   # 会覆盖 ESP 原有全部文件，先备份自定义文件
+   dd if=esp.img of=/dev/disk/by-partlabel/esp bs=4M conv=fsync
+   # 压缩传输后：gzip -dc esp.img.gz | dd of=/dev/disk/by-partlabel/esp bs=4M conv=fsync
    ```
+
+   需要保留 ESP 上已有其他文件时，可改为挂载分区后手动复制 `Image`、`evergo.dtb` 与
+   `config/esp/unixnu.toml`（见 [DUAL-BOOT §5.4](DUAL-BOOT.md#54-写入-esp-镜像或手动放入-linux-内核dtb)）。
 
 4. **rootfs**：把 `rootfs-*.simg` 或解压后的 `rootfs-*.img` 写入 `ubuntu` 分区
    （TWRP/adb 或 SSH `dd`，具体命令见 [DUAL-BOOT §5.2](DUAL-BOOT.md#52-写入-ubuntu-rootfs-到-ubuntu-分区)）；

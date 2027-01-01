@@ -385,39 +385,66 @@ mke2fs 创建镜像时使用 `-L evergo`，所以这个 fstab 对双系统 `ubun
 > 无需再修改 §5.3。
 
 
-### 5.4 格式化 ESP 并放入 Linux 内核/DTB
+### 5.4 写入 ESP 镜像（或手动放入 Linux 内核/DTB）
 
-ESP 只有 1 GiB，必须使用 FAT32；这台机器的 UFS 是 4K 逻辑扇区，格式化时**显式指定 4096 字节
-扇区**（否则 UEFI/Windows 可能无法正确读取）：
+ESP 只有 1 GiB，必须使用 FAT32；这台机器的 UFS 是 4K 逻辑扇区，ESP 必须使用 **4096 字节
+逻辑扇区**（否则 UEFI/Windows 可能无法正确读取）。
+
+#### 推荐：直接写入 `esp.img`
+
+本仓库的 CI `esp` job / Release 提供 `esp.img` 与 `esp.img.gz`；本地可用
+`ESP=1 ./build.sh` 或 `ESP_ONLY=1 ./build.sh` 生成。该镜像**已经是完整的
+FAT32 文件系统**（1 GiB、4096 字节扇区、卷标 `ESP`），直接覆盖 ESP 分区即可，不需要先
+`mkfs.vfat`：
 
 ```sh
-# Linux 下（例如已启动的 Ubuntu 或救援环境，节点也可以用 /dev/disk/by-partlabel/esp）
+# 在 Linux / Ubuntu / TWRP shell 中执行；先确保 ESP 未挂载
+umount /mnt/esp 2>/dev/null || true
+
+# 整镜像写入会覆盖 ESP 上原有全部文件，请先备份自定义文件（如旧 .bak）
+dd if=/path/to/evergo-distro-builder/out/esp.img \
+   of=/dev/disk/by-partlabel/esp bs=4M conv=fsync
+# 或在设备上接收 esp.img.gz 后：
+# gzip -dc esp.img.gz | dd of=/dev/disk/by-partlabel/esp bs=4M conv=fsync
+```
+
+> ⚠️ **只写 ESP 分区**（`/dev/sdc61` / `/dev/disk/by-partlabel/esp`），**不要**写成 `/dev/sdc`。
+> 目标分区大小必须是 1 GiB（262144 个 4096 字节扇区）；`esp.img` 不是整盘镜像。
+
+镜像内容：
+
+```text
+ESP (FAT32, 4096-byte sectors, LABEL=ESP, 1 GiB):
+├─ /linux/Image                    ← EFI stub 内核（含支持 /dev/sdc60 的 initramfs）
+├─ /linux/evergo.dtb               ← builder 的 out/evergo.dtb（UEFI 合并 LK memory/reserved/panel）
+└─ /EFI/UniXNU/unixnu.toml         ← UniXNU 菜单的 Linux 入口（可选菜单；默认 UEFI 启动直接用 /linux/Image）
+```
+
+#### 手动方式（保留 ESP 上其他文件时）
+
+需要保留 ESP 上已有自定义文件时，可以不整盘覆盖，而是格式化/挂载后复制文件：
+
+```sh
+# 仅在需要重建文件系统时执行；已有正确 ESP 可跳过 mkfs
 mkfs.vfat -F 32 -S 4096 -n ESP /dev/disk/by-partlabel/esp
 mkdir -p /mnt/esp
 mount /dev/disk/by-partlabel/esp /mnt/esp
-mkdir -p /mnt/esp/linux
+mkdir -p /mnt/esp/linux /mnt/esp/EFI/UniXNU
 
 # 必须是当前主线内核的 EFI stub Image 和外部 DTB（不是旧 LK 的 boot.img）
-# builder 构建后可直接复制 out/esp/linux/ 下的文件：
 cp /path/to/evergo-distro-builder/out/esp/linux/Image      /mnt/esp/linux/Image
 cp /path/to/evergo-distro-builder/out/esp/linux/evergo.dtb /mnt/esp/linux/evergo.dtb
+cp /path/to/evergo-distro-builder/config/esp/unixnu.toml   /mnt/esp/EFI/UniXNU/unixnu.toml
 sync
 umount /mnt/esp
-```
-
-文件路径和命名必须一致：
-
-```text
-ESP (FAT32, LABEL=ESP):
-├─ /linux/Image          ← EFI stub 内核（含支持 /dev/sdc60 的 initramfs）
-├─ /linux/evergo.dtb     ← builder 的 out/evergo.dtb（由 UEFI 合并 LK memory/reserved/panel）
-└─ /EFI/UniXNU/...       ← 可选，仅 UniXNU 菜单需要
 ```
 
 - `Image` 与 `evergo.dtb` **必须成对更新**；UEFI 会读取外部 DTB，再将 LK 的 `/memory`、
   `/reserved-memory` 和 `/chosen/evergo,lcm` 合并进去。只换 `Image` 不换 DTB（或反之）会导致
   内存/面板/触控异常。
 - `Image` 需要支持 UEFI 外部 DTB 启动的当前内核；旧的内嵌 DTB 内核不要用于此布局。
+- `unixnu.toml` 不写 `args`/`dtb`，让 UniXNU 菜单复用 UEFI 已安装的外部 DTB 与 DTB 内的
+  `/chosen/bootargs`，避免过期命令行覆盖 desktop 的 `gnome.initial-setup=1` 等选项。
 - 如果 TWRP 里没有 `mkfs.vfat`，可以在 Linux 救援环境中格式化；或者把 ESP 格式化为标准
   FAT32 后在 Linux 下挂载写入。ESP 不要放超过 1 GiB 的文件。
 
@@ -544,7 +571,17 @@ adb shell 'reboot'
 
 ### 7.3 在 Ubuntu 里更新内核/DTB（不重刷 boot_b）
 
-启动进 Ubuntu 后挂载 ESP（1 GiB 的 `esp` 分区）：
+启动进 Ubuntu 后，可以用完整 `esp.img` 覆盖 1 GiB 的 `esp` 分区（最简单，也会一起更新
+`/EFI/UniXNU/unixnu.toml`）：
+
+```sh
+umount /mnt/esp 2>/dev/null || true
+# 会覆盖 ESP 上全部文件，先备份自定义文件
+dd if=/path/to/evergo-distro-builder/out/esp.img \
+   of=/dev/disk/by-partlabel/esp bs=4M conv=fsync
+```
+
+如果只想更新内核/DTB（保留 ESP 上其他文件），挂载后替换这两个文件：
 
 ```sh
 mkdir -p /mnt/esp
@@ -555,7 +592,7 @@ sync
 umount /mnt/esp
 ```
 
-- 只更新 Linux 内核或 DTB 时不需要动 `boot_b`/Android；
+- 只更新 Linux 内核或 DTB 时不需要动 `boot_b`/Android；两份文件必须成对更新；
 - 更新 UEFI 固件本身时，用当前仓库 `UEFI_ONLY=1 UEFI_NDK=... ./build.sh`（或 CI `uefi`
   artifact / Release 的 `boot-uefi.img`）重新打包，并通过 fastboot 刷 `boot_b`。
 

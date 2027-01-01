@@ -58,6 +58,6 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/build.yml'))"
 请附上：
 
 1. 机型（6 GiB / 8 GiB、面板 Tianma / CSOT）；
-2. 使用的镜像/产物信息（如 `Image`/`evergo.dtb`、`rootfs-ubuntu-desktop.simg`、`UEFI_COMMIT` / `boot-uefi.img` 的 build stamp）；
+2. 使用的镜像/产物信息（如 `Image`/`evergo.dtb`、`esp.img`、`rootfs-ubuntu-desktop.simg`、`UEFI_COMMIT` / `boot-uefi.img` 的 build stamp）；
 3. `dmesg`、`journalctl -b` 相关片段（崩了的看 [docs/PANIC.md](docs/PANIC.md)）；
 4. 复现步骤。

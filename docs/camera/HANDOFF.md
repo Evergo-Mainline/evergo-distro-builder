@@ -152,9 +152,10 @@ CONFIG_DMABUF_HEAPS_CMA=y
 
 - 内核改动后先 `make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- dtbs`，再 `make ... Image`；
   UEFI 启动链从 ESP 的 `/linux/Image` 与 `/linux/evergo.dtb` 加载（外部 DTB 由 UEFI 合并 LK 内存/预留区/面板名）。
-  `build.sh` 现在直接输出 `out/Image`、`out/evergo.dtb` 与 `out/esp/linux/`（`UEFI_ONLY=1` 时
-  还会编译 `evergo-uefi-port` 并打包 `out/boot-uefi.img`）；部署到设备 ESP 时两份都要更新，
-  不能只换 Image；具体部署见 [DUAL-BOOT.md](../DUAL-BOOT.md) 与 [BUILDING.md](../BUILDING.md)。
+  `build.sh` 现在直接输出 `out/Image`、`out/evergo.dtb` 与 `out/esp/linux/`（`ESP=1` 或
+  `ESP_ONLY=1` 还会生成 1 GiB FAT32/4096B 扇区的 `out/esp.img`/`esp.img.gz`；`UEFI_ONLY=1` 时
+  还会编译 `evergo-uefi-port` 并打包 `out/boot-uefi.img`）；部署到设备 ESP 时两份内核文件都要更新，
+  不能只换 Image（整写 `esp.img` 会同时更新 UniXNU 配置）；具体部署见 [DUAL-BOOT.md](../DUAL-BOOT.md) 与 [BUILDING.md](../BUILDING.md)。
 - 旧 LK 单系统 `boot.img` 构建路径已从仓库退役；不要用旧的 `mt6833-port/pack_bNNN.py` 流程。
 
 ### 发行版镜像构建集成（已实现）

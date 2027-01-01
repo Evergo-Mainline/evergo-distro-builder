@@ -1,0 +1,40 @@
+# UniXNU menu configuration for the Evergo Linux payload on the ESP.
+#
+# The default UEFI Boot#### entry ("Evergo Linux") starts \linux\Image directly
+# and gets its external DTB from \linux\evergo.dtb through the firmware DTB
+# configuration table (BootManager EvergoInstallExternalDtb).  This UniXNU entry
+# is only used when booting Linux from the UniXNU menu.
+#
+# Do not put args or dtb here: omitting them leaves the DTB-provided
+# /chosen/bootargs and the external DTB untouched, so edition-specific options
+# such as gnome.initial-setup=1 and future DTS cmdline changes stay in sync with
+# the kernel package.
+version = 1
+[boot]
+timeout = -1
+rotate = 0
+default = "linux"
+
+[[entry]]
+id = "linux"
+title = "Evergo Linux"
+type = "linux"
+path = "/linux/Image"
+
+[[entry]]
+id = "exit"
+title = "Return to firmware"
+type = "action"
+action = "exit"
+
+[[entry]]
+id = "reset"
+title = "Restart"
+type = "action"
+action = "reset"
+
+[[entry]]
+id = "shutdown"
+title = "Power off"
+type = "action"
+action = "shutdown"

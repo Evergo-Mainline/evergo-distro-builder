@@ -36,7 +36,10 @@ build.sh
   │               → mke2fs -d → rootfs.img / .img.gz / .simg
   ├─ 5. UEFI      pinned evergo-uefi-port → fetch-deps.sh → build.sh → build-shim.sh
   │               → pack-uefi-boot.py → boot-uefi.img / SILICIUM_UEFI.fd
-  └─ 6. 产物      out/Image + out/evergo.dtb + out/esp/linux/ + out/boot-uefi.img
+  ├─ 6. ESP       scripts/make-esp-image.py → 1 GiB FAT32/4096B 扇区镜像
+  │               → out/esp.img + out/esp.img.gz（Image + evergo.dtb + UniXNU）
+  └─ 7. 产物      out/Image + out/evergo.dtb + out/esp/linux/ + out/esp.img
+                  + out/boot-uefi.img
 ```
 
 **关键设计**：
@@ -68,6 +71,8 @@ Fork 仓库 → **Actions** → 「build evergo images」→ **Run workflow**。
 plan（静态校验脚本/模板 + 生成 distro/edition 矩阵）
   ├─ kernel  （KERNEL_ONLY=1 + Alpine minirootfs 提供 e2fsck/resize2fs）
   │            → out/Image + out/evergo.dtb → artifact evergo-kernel
+  ├─ esp     （ESP_ONLY=1；下载 evergo-kernel 的 Image/evergo.dtb，无需 root）
+  │            → esp.img + esp.img.gz → artifact evergo-esp
   ├─ rootfs  （矩阵：各发行版/edition，ROOTFS_ONLY=1，不编译内核）
   │            → rootfs-<distro>[-<edition>].simg/.img.gz
   │            → artifact evergo-rootfs-<distro>[-<edition>]
@@ -86,14 +91,17 @@ release（单 job，下载全部 evergo-* artifacts）
 - `rootfs` job 用 `ROOTFS_ONLY=1` 独立构建，不依赖 `kernel` job，也不再按 RAM 变体重复构建。
   Ubuntu desktop job 由 `CAMERA_USERLAND=auto` 自动触发相机用户态（libcamera 0.8 + PipeWire SPA +
   Snapshot helper）构建。
+- `esp` job 下载 `evergo-kernel` artifact 的 `Image`/`evergo.dtb`，以 `ESP_ONLY=1` 运行
+  `scripts/make-esp-image.py` 生成 1 GiB FAT32（4096 字节逻辑扇区、LABEL=ESP）的 `esp.img`，
+  并用 `--check` 校验内部文件内容；上传 `evergo-esp` artifact（含 `esp.img` 与 `esp.img.gz`）。
 - `uefi` job 用 `UEFI_ONLY=1` 拉取固定 commit 的 `Evergo-Mainline/evergo-uefi-port`，运行其
   `scripts/fetch-deps.sh`、`build.sh`、`build-shim.sh`，再用 `scripts/pack-uefi-boot.py` 和
   `config/uefi/` 模板打包 `boot-uefi.img`；NDK r30 与 UEFI 依赖树使用 Actions cache 缓存。
 - GitHub Release 单 asset 上限 2 GiB：桌面 rootfs 的稀疏/压缩镜像通常超限，因此只上传到
   workflow artifacts（保留 14 天）并在 Release 阶段打印 `::warning::`；`boot-uefi.img`、
-  `SILICIUM_UEFI.fd`、`Image`、`evergo.dtb` 和较小的 rootfs 始终进入 Release。
+  `SILICIUM_UEFI.fd`、`esp.img`/`esp.img.gz`、`Image`、`evergo.dtb` 和较小的 rootfs 始终进入 Release。
 - `plan` job 会先做脚本静态检查：`bash -n build.sh scripts/*.sh`、`python3 -m py_compile scripts/*.py`，
-  并确认 `config/uefi/` 模板存在。
+  并确认 `config/uefi/` 模板与 `config/esp/unixnu.toml` 存在。
 
 ### 清理老 release
 
@@ -141,8 +149,9 @@ export UEFI_NDK="$PWD/android-ndk-r30"
 ```
 
 普通内核/rootfs 构建需要 **root**（chroot / loop 等步骤；脚本会在非 root 时自动尝试 `sudo -E`
-重新执行）；`UEFI_ONLY=1` 不需要 root。工作目录应位于原生 Linux 文件系统（`/mnt/*` 等 Windows
-挂载不支持 `fchmod`，apt/dpkg 会失败）。
+重新执行）；`UEFI_ONLY=1` 与 `ESP_ONLY=1` 不需要 root。ESP 镜像由 `scripts/make-esp-image.py`
+仅用 Python 标准库生成，不依赖 `mkfs.vfat`/`mtools`。工作目录应位于原生 Linux 文件系统
+（`/mnt/*` 等 Windows 挂载不支持 `fchmod`，apt/dpkg 会失败）。
 
 ### 跑
 
@@ -156,8 +165,17 @@ sudo DISTRO=debian EDITION=minimal ./build.sh
 # 同时构建 UEFI 固件与 boot-uefi.img
 sudo UEFI=1 UEFI_NDK=$HOME/android-ndk-r30 DISTRO=debian EDITION=minimal ./build.sh
 
+# 完整构建并附带 ESP 镜像 esp.img/esp.img.gz
+sudo ESP=1 DISTRO=debian EDITION=minimal ./build.sh
+
 # 只构建 UEFI 固件与 boot-uefi.img（无需 root）
 UEFI_ONLY=1 UEFI_NDK=$HOME/android-ndk-r30 ./build.sh
+
+# 用已有的 out/Image + out/evergo.dtb 只打包 ESP 镜像（无需 root；CI esp job 模式）
+ESP_ONLY=1 ./build.sh
+
+# 用指定预构建文件打包 ESP 镜像
+ESP_ONLY=1 ESP_IMAGE=/path/Image ESP_DTB=/path/evergo.dtb ./build.sh
 
 # 只构建内核产物 Image + evergo.dtb（需要含 e2fsprogs 的 rootfs 树）
 sudo KERNEL_ONLY=1 INITRAMFS_ROOTFS=$PWD/rootfs-alpine ./build.sh
@@ -174,6 +192,8 @@ out/SILICIUM_UEFI.fd    2 MiB UEFI 固件卷（stage1 hot-jump / 调试）
 out/Image               arm64 EFI-stub 内核（内嵌 initramfs）→ ESP /linux/Image
 out/evergo.dtb          外部设备树 → ESP /linux/evergo.dtb
 out/esp/linux/          上述两份文件的 ESP 拷贝目录
+out/esp.img             1 GiB FAT32（4096 字节扇区）ESP 文件系统镜像，含 /linux 与 /EFI/UniXNU
+out/esp.img.gz          esp.img 的 gzip 版本（用于 TWRP/adb/SSH 传输）
 out/rootfs.img          ext4 rootfs（LABEL=evergo），默认 6/8/10/12 GiB
 out/rootfs.img.gz       gzip 原始镜像（用于 dd/传输）
 out/rootfs.simg         Android sparse 镜像（写入 ubuntu 分区用）
@@ -374,17 +394,47 @@ cp out/rootfs.img; gzip -9 -c > rootfs.img.gz; img2simg > rootfs.simg
 
 `-d` 直接目录生成，无需 loop 挂载。首次开机由 initramfs 的 `resize2fs` 扩展到所在分区。
 
-### 4. 打包内核 ESP 产物
+### 4. ESP 镜像（`esp.img` / `esp.img.gz`）
+
+`ESP_ONLY=1`（仅打包已有 `Image` + `evergo.dtb`，CI `esp` job 使用）或 `ESP=1`
+（随完整构建）时，`build.sh` 调用 `scripts/make-esp-image.py` 生成可直接写入 GPT
+`esp` 分区的文件系统镜像：
 
 ```bash
-# build.sh 内完成
-install -m 0644 $KOUT/arch/arm64/boot/Image out/Image
-install -m 0644 $DTB out/evergo.dtb
-install -m 0644 out/Image out/esp/linux/Image
-install -m 0644 out/evergo.dtb out/esp/linux/evergo.dtb
+python3 scripts/make-esp-image.py \
+    --image out/Image \
+    --dtb out/evergo.dtb \
+    --config config/esp/unixnu.toml \
+    --size-mib 1024 --label ESP \
+    --out out/esp.img
+# build.sh 随后生成确定性的 gzip：gzip -9 -n -c out/esp.img > out/esp.img.gz
 ```
 
-部署时把 `esp/linux/*` 复制到 ESP 的 `/linux/`，并确保 `/EFI/UniXNU/unixnu.toml` 存在。
+- 布局：1 GiB FAT32，**4096 字节逻辑扇区**、1 扇区/簇（4 KiB）、32 个保留扇区、2 份 FAT、
+  合法 FSInfo 与备份引导扇区，卷标 `ESP`；数据簇数约 261,600，满足 EDK2 FatDxe 与 Linux vfat
+  的 FAT32 要求。
+- 内容：`/linux/Image`、`/linux/evergo.dtb` 与 `/EFI/UniXNU/unixnu.toml`。它不是整盘镜像，
+  必须写入 **`/dev/disk/by-partlabel/esp`（`/dev/sdc61`）**，不能写入 `/dev/sdc`。
+- `config/esp/unixnu.toml` 只提供 UniXNU 菜单的 Linux 入口，**不设置 `args`/`dtb`**：默认
+  UEFI `Evergo Linux` 启动和 UniXNU 入口都会保留 UEFI 写入配置表的 `/linux/evergo.dtb` 与 DTB
+  里的 `/chosen/bootargs`（包括 desktop 的 `gnome.initial-setup=1`），避免与 DTB 命令行重复或过期。
+- 脚本在写入后自动回读校验：BPB/FAT32 几何、FAT 两份副本、FSInfo 空闲计数、目录树、
+  文件大小与内容；`--check` 可单独校验已有镜像。全程不需要 root、`mkfs.fat` 或 `mtools`，
+  相同输入生成结果确定。
+- `ESP_IMAGE`/`ESP_DTB` 可指定 `ESP_ONLY=1` 的输入，`ESP_CONFIG` 可覆盖 UniXNU 配置，
+  `ESP_SIZE_MIB` 可调整镜像大小（默认 1024，必须与目标分区一致）。
+
+写入目标分区（先备份 ESP 上自定义文件；整镜像写入会覆盖分区上原有内容）：
+
+```bash
+sudo umount /mnt/esp 2>/dev/null || true
+sudo dd if=out/esp.img of=/dev/disk/by-partlabel/esp bs=4M conv=fsync
+# 或传输后解压：gzip -dc esp.img.gz | sudo dd of=/dev/disk/by-partlabel/esp bs=4M conv=fsync
+```
+
+`build.sh` 仍会保留 `out/esp/linux/` 拷贝目录（以及手动复制 `Image`/`evergo.dtb` 的更新方式）；
+需要保留 ESP 上额外文件时，挂载分区后把 `out/esp/linux/*` 复制到 `/linux/` 并放置
+`/EFI/UniXNU/unixnu.toml` 即可。
 
 ### 5. UEFI 固件与 `boot-uefi.img`
 
@@ -542,10 +592,10 @@ initramfs 优先选择 `/dev/sdc60` 等独立分区，找不到时才回退旧�
 
 ## 发版
 
-单个 `release` job（在 `plan`/`kernel`/`rootfs`/`uefi` 之后运行）：
+单个 `release` job（在 `plan`/`kernel`/`rootfs`/`uefi`/`esp` 之后运行）：
 
-1. 下载全部 `evergo-*` artifacts（`boot-uefi.img`、`SILICIUM_UEFI.fd`、`Image`、`evergo.dtb`、
-   各 `rootfs-*.simg/.img.gz`）；
+1. 下载全部 `evergo-*` artifacts（`boot-uefi.img`、`SILICIUM_UEFI.fd`、`esp.img`/`esp.img.gz`、
+   `Image`、`evergo.dtb`、各 `rootfs-*.simg/.img.gz`）；
 2. 过滤单文件 >2 GiB 的资产并打印 warning（这些文件留在 workflow artifacts）；
 3. 在 `release/` 中生成 `SHA256SUMS`；
 4. 发布到 tag `build-<run_number>`，说明文件为 `.github/release-notes.md`。
@@ -556,6 +606,8 @@ initramfs 优先选择 `/dev/sdc60` 等独立分区，找不到时才回退旧�
 - [ ] 干净内核 worktree 上 `make olddefconfig` 通过，WiFi/BT/相机/squashfs 断言全部满足
 - [ ] `uefi` job 产出 `boot-uefi.img`（128 MiB，`ANDROID!`/`AVBf`/stamp）与 `SILICIUM_UEFI.fd`（2 MiB）
 - [ ] `kernel` job 产出 `Image` + `evergo.dtb`，DTB 含 `s5kjn1/imx355/ov16a1q`
+- [ ] `esp` job 产出 1 GiB `esp.img`（FAT32/4096 字节扇区/LABEL=ESP），`scripts/make-esp-image.py --check`
+  确认 `/linux/Image`、`/linux/evergo.dtb`、`/EFI/UniXNU/unixnu.toml` 内容一致
 - [ ] 至少一个 rootfs job 通过，`dumpe2fs -h out/rootfs.img` 显示 `volume name: evergo`
 - [ ] 真机部署：ESP `/linux/Image`+`evergo.dtb` 与 `boot_b` 正常启动，SSH `root@169.254.42.1` 可登
 - [ ] `df -h /` 显示已扩展到 `ubuntu` 分区（或旧单系统盘尾）

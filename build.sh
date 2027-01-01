@@ -12,6 +12,8 @@
 #   Image                   arm64 EFI-stub kernel with the busybox initramfs embedded
 #   evergo.dtb              external device tree matching Kernel 7.3 / camera tree
 #   esp/linux/{Image,evergo.dtb}  copy-paste staging directory for the ESP partition
+#   esp.img                 1 GiB FAT32 (4096-byte sector) ESP filesystem image
+#   esp.img.gz              gzip of esp.img for TWRP/adb/SSH transfer
 #   rootfs.img              <distribution> on ext4 (LABEL=evergo), size from ROOTFS_MB
 #   rootfs.img.gz           gzip image for dd/TWRP/SSH transfer
 #   rootfs.simg             Android sparse image (fastboot -S compatible)
@@ -22,6 +24,11 @@
 # checkout (scripts/fetch-deps.sh + build.sh + build-shim.sh) and packaged by
 # scripts/pack-uefi-boot.py using config/uefi/ templates.  Set UEFI_ONLY=1 to build
 # only the UEFI outputs, or UEFI=1 to include them in a normal build.
+#
+# The ESP filesystem image is built by scripts/make-esp-image.py using the
+# FAT32/4096-byte-sector layout required by the UFS ESP partition, and contains
+# /linux/Image, /linux/evergo.dtb and /EFI/UniXNU/unixnu.toml.  Set ESP_ONLY=1 to
+# package prebuilt Image/DTB files only, or ESP=1 to include it in a normal build.
 #
 # The initramfs mounts the dedicated dual-boot GPT partition (/dev/sdc60, PARTLABEL
 # ubuntu) when present and falls back to the legacy single-system loop0 offset on
@@ -54,6 +61,12 @@ Environment:
   ROOTFS_ONLY   1 = build rootfs images only (skip kernel + initramfs)
   UEFI_ONLY     1 = build boot-uefi.img + SILICIUM_UEFI.fd only
   UEFI          1 = also build the UEFI images in a normal build (default: 0)
+  ESP_ONLY      1 = build esp.img + esp.img.gz only from prebuilt Image/DTB
+  ESP           1 = also build esp.img in a normal build (default: 0)
+  ESP_IMAGE     kernel Image for ESP_ONLY (default: out/Image)
+  ESP_DTB       evergo.dtb for ESP_ONLY (default: out/evergo.dtb)
+  ESP_CONFIG    UniXNU config to embed (default: config/esp/unixnu.toml)
+  ESP_SIZE_MIB  ESP image size in MiB (default: 1024, matching the GPT esp partition)
   INITRAMFS_ROOTFS
                 rootfs tree providing e2fsck/resize2fs for the initramfs;
                 required with KERNEL_ONLY=1 when the build host lacks them
@@ -72,8 +85,9 @@ Environment:
   MIRROR_HOST   package/rootfs mirror for Alpine tools and distro scripts
   ARCH_TARBALL  reuse a downloaded Arch Linux ARM rootfs tarball
 
-Outputs (in out/): Image, evergo.dtb, esp/linux/, rootfs.img, rootfs.img.gz,
-                   rootfs.simg, boot-uefi.img, SILICIUM_UEFI.fd
+Outputs (in out/): Image, evergo.dtb, esp/linux/, esp.img, esp.img.gz,
+                   rootfs.img, rootfs.img.gz, rootfs.simg, boot-uefi.img,
+                   SILICIUM_UEFI.fd
 Docs: docs/BUILDING.md, docs/DUAL-BOOT.md
 EOF
 }
@@ -102,6 +116,12 @@ UEFI_SKIP_FETCH="${UEFI_SKIP_FETCH:-0}"  # 1 = reuse an already prepared UEFI tr
 UEFI_NDK="${UEFI_NDK:-${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}}"
 UEFI_BUILD_LABEL="${UEFI_BUILD_LABEL:-}" # default: uefi-<UEFI commit short>
 UEFI_BUILD_DATE="${UEFI_BUILD_DATE:-}"   # default: packer UTC date
+ESP_ONLY="${ESP_ONLY:-0}"
+ESP="${ESP:-0}"
+ESP_IMAGE="${ESP_IMAGE:-}"              # default: out/Image (ESP_ONLY input)
+ESP_DTB="${ESP_DTB:-}"                  # default: out/evergo.dtb (ESP_ONLY input)
+ESP_CONFIG="${ESP_CONFIG:-}"            # default: config/esp/unixnu.toml
+ESP_SIZE_MIB="${ESP_SIZE_MIB:-1024}"
 PANEL="${PANEL:-auto}"                    # auto = let the kernel/UEFI identify it
 EDITION="${EDITION:-minimal}"             # minimal | xfce | desktop | phosh
 DISTRO="${DISTRO:-arch}"                  # arch | debian | ubuntu | fedora
@@ -130,6 +150,14 @@ if [ "$KERNEL_ONLY" = 1 ] && [ "$ROOTFS_ONLY" = 1 ]; then
 fi
 if [ "$UEFI_ONLY" = 1 ] && { [ "$KERNEL_ONLY" = 1 ] || [ "$ROOTFS_ONLY" = 1 ]; }; then
     echo "!! UEFI_ONLY=1 cannot be combined with KERNEL_ONLY=1 or ROOTFS_ONLY=1" >&2
+    exit 1
+fi
+if [ "$ESP_ONLY" = 1 ] && { [ "$KERNEL_ONLY" = 1 ] || [ "$ROOTFS_ONLY" = 1 ] || [ "$UEFI_ONLY" = 1 ] || [ "$UEFI" = 1 ]; }; then
+    echo "!! ESP_ONLY=1 cannot be combined with KERNEL_ONLY=1, ROOTFS_ONLY=1, UEFI_ONLY=1 or UEFI=1" >&2
+    exit 1
+fi
+if [ "$ESP" = 1 ] && { [ "$ROOTFS_ONLY" = 1 ] || [ "$UEFI_ONLY" = 1 ] || [ "$ESP_ONLY" = 1 ]; }; then
+    echo "!! ESP=1 needs kernel outputs and cannot be combined with ROOTFS_ONLY=1, UEFI_ONLY=1 or ESP_ONLY=1" >&2
     exit 1
 fi
 # graphical editions need more room than the minimal image
@@ -172,7 +200,7 @@ export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
 # minute kernel build, which is why every run recompiled from scratch.
 # A wrapper named exactly "${CROSS_COMPILE}gcc" catches both the kbuild
 # invocation and the direct one used to build wmt-init.
-if [ "$UEFI_ONLY" != 1 ] && command -v ccache >/dev/null 2>&1; then
+if [ "$UEFI_ONLY" != 1 ] && [ "$ESP_ONLY" != 1 ] && command -v ccache >/dev/null 2>&1; then
     mkdir -p "$WORK/cctools"
     REAL_GCC="$(command -v "${CROSS_COMPILE}gcc" || true)"
     REAL_CC="$(command -v "${CROSS_COMPILE}cc" || true)"
@@ -197,9 +225,10 @@ fi
 
 # Some steps (chroot, loopdev/losetup) need root.  Locally the build usually runs as
 # root; in CI it is invoked under sudo.  If neither, re-exec through sudo so a plain
-# `./build.sh` still works for an unprivileged user.  UEFI-only builds do not need root.
+# `./build.sh` still works for an unprivileged user.  UEFI-only and ESP-only builds
+# do not need root.
 NEED_ROOT=1
-[ "$UEFI_ONLY" = 1 ] && NEED_ROOT=0
+if [ "$UEFI_ONLY" = 1 ] || [ "$ESP_ONLY" = 1 ]; then NEED_ROOT=0; fi
 EVERGO_SUDO=""
 if [ "$NEED_ROOT" = 1 ] && [ "$(id -u)" != "0" ]; then
     if command -v sudo >/dev/null 2>&1; then
@@ -213,16 +242,19 @@ say() { printf '\n\033[1;36m▶ %s\033[0m \033[2m%s\033[0m\n' "$*" "$(date +%H:%
 BUILD_T0=${SECONDS:-0}
 ok()   { printf '  \033[1;32m✔\033[0m %s\n' "$*"; }
 
-if [ "$UEFI_ONLY" = 1 ]; then MODE_LABEL=uefi-only
+if [ "$ESP_ONLY" = 1 ]; then MODE_LABEL=esp-only
+elif [ "$UEFI_ONLY" = 1 ]; then MODE_LABEL=uefi-only
 elif [ "$ROOTFS_ONLY" = 1 ]; then MODE_LABEL=rootfs-only
 elif [ "$KERNEL_ONLY" = 1 ]; then MODE_LABEL=kernel-only
+elif [ "$UEFI" = 1 ] && [ "$ESP" = 1 ]; then MODE_LABEL=full+uefi+esp
 elif [ "$UEFI" = 1 ]; then MODE_LABEL=full+uefi
+elif [ "$ESP" = 1 ]; then MODE_LABEL=full+esp
 else MODE_LABEL=full; fi
 say "evergo build · 🐧 ${DISTRO} · ${EDITION} · panel ${PANEL%%,*} · ${MODE_LABEL}"
 warn() { printf '  \033[1;33m▲\033[0m %s\n' "$*"; }
 
 # --------------------------------------------------------------- kernel -----
-if [ "$ROOTFS_ONLY" != 1 ] && [ "$UEFI_ONLY" != 1 ]; then
+if [ "$ROOTFS_ONLY" != 1 ] && [ "$UEFI_ONLY" != 1 ] && [ "$ESP_ONLY" != 1 ]; then
 say "kernel source"
 if [ -n "$KERNEL_SRC" ] && [ -d "$KERNEL_SRC" ]; then
     L="$KERNEL_SRC"; echo "  reusing $L"
@@ -473,6 +505,8 @@ if [ "$KERNEL_ONLY" = 1 ]; then
     say "kernel-only build: distribution rootfs skipped"
 elif [ "$UEFI_ONLY" = 1 ]; then
     say "uefi-only build: distribution rootfs skipped"
+elif [ "$ESP_ONLY" = 1 ]; then
+    say "esp-only build: distribution rootfs skipped"
 else
 say "rootfs: $DISTRO"
 
@@ -846,7 +880,7 @@ ls -l "$OUT"/rootfs.* | awk '{printf "  %-24s %s bytes\n", $9, $5}'
 fi  # KERNEL_ONLY
 
 # ------------------------------------------------------------- initramfs ----
-if [ "$ROOTFS_ONLY" != 1 ] && [ "$UEFI_ONLY" != 1 ]; then
+if [ "$ROOTFS_ONLY" != 1 ] && [ "$UEFI_ONLY" != 1 ] && [ "$ESP_ONLY" != 1 ]; then
 say "initramfs (mount rootfs, switch_root)"
 IR="$WORK/initramfs"
 rm -rf "$IR"; mkdir -p "$IR"/{bin,dev,proc,sys,tmp,run,newroot,usr/lib}
@@ -1257,20 +1291,58 @@ install -m 0644 "$UEFI_FD" "$OUT/SILICIUM_UEFI.fd"
 ls -l "$OUT/boot-uefi.img" "$OUT/SILICIUM_UEFI.fd"
 fi  # UEFI_ONLY or UEFI
 
+# ---------------------------------------------------------------- esp ------
+# Build the filesystem image written to the GPT esp partition.
+# The image is 1 GiB FAT32 with 4096-byte logical sectors (the UFS sector size)
+# and contains /linux/Image, /linux/evergo.dtb and /EFI/UniXNU/unixnu.toml.
+# ESP_ONLY=1 packages prebuilt ESP_IMAGE/ESP_DTB files without rebuilding the
+# kernel (used by the CI esp job); ESP=1 adds the image to a normal build.
+if [ "$ESP_ONLY" = 1 ] || [ "$ESP" = 1 ]; then
+say "ESP filesystem image (FAT32, 4096-byte sectors)"
+ESP_IN="${ESP_IMAGE:-$OUT/Image}"
+ESP_DTB_IN="${ESP_DTB:-$OUT/evergo.dtb}"
+ESP_CFG="${ESP_CONFIG:-$HERE/config/esp/unixnu.toml}"
+case "$ESP_IN" in /*) ;; *) ESP_IN="$(pwd)/$ESP_IN" ;; esac
+case "$ESP_DTB_IN" in /*) ;; *) ESP_DTB_IN="$(pwd)/$ESP_DTB_IN" ;; esac
+case "$ESP_CFG" in /*) ;; *) ESP_CFG="$(pwd)/$ESP_CFG" ;; esac
+for f in "$ESP_IN" "$ESP_DTB_IN" "$ESP_CFG"; do
+    [ -f "$f" ] || { echo "  !! missing ESP input: $f" >&2; exit 1; }
+done
+python3 "$HERE/scripts/make-esp-image.py" \
+    --image "$ESP_IN" \
+    --dtb "$ESP_DTB_IN" \
+    --config "$ESP_CFG" \
+    --size-mib "$ESP_SIZE_MIB" \
+    --label ESP \
+    --out "$OUT/esp.img"
+gzip -9 -n -c "$OUT/esp.img" > "$OUT/esp.img.gz"
+ls -l "$OUT/esp.img" "$OUT/esp.img.gz"
+fi  # ESP_ONLY or ESP
+
 say "artifacts"
 ls -l "$OUT/Image" "$OUT/evergo.dtb" "$OUT"/rootfs.img "$OUT"/rootfs.img.gz "$OUT"/rootfs.simg \
-    "$OUT/boot-uefi.img" "$OUT/SILICIUM_UEFI.fd" 2>/dev/null \
+    "$OUT/esp.img" "$OUT/esp.img.gz" "$OUT/boot-uefi.img" "$OUT/SILICIUM_UEFI.fd" 2>/dev/null \
     | awk '{printf "  %-28s %s bytes\n", $9, $5}' || true
 cat > "$OUT/SHA256SUMS" <<'EOF'
 EOF
 ( cd "$OUT" && sha256sum Image evergo.dtb rootfs.img rootfs.img.gz rootfs.simg \
-    boot-uefi.img SILICIUM_UEFI.fd 2>/dev/null >> SHA256SUMS || true )
+    esp.img esp.img.gz boot-uefi.img SILICIUM_UEFI.fd 2>/dev/null >> SHA256SUMS || true )
 cat "$OUT/SHA256SUMS"
 
 say "next steps"
-if [ -f "$OUT/Image" ] || [ -f "$OUT/evergo.dtb" ]; then
+if [ -f "$OUT/esp.img" ]; then
     cat <<'MSG'
-  ESP: copy out/esp/linux/Image and out/esp/linux/evergo.dtb to the ESP:
+  ESP image: write the 1 GiB FAT32 filesystem image to the GPT esp partition,
+  NOT to the whole disk /dev/sdc:
+      sudo umount /mnt/esp 2>/dev/null || true
+      sudo dd if=out/esp.img of=/dev/disk/by-partlabel/esp bs=4M conv=fsync
+      # or compressed: gzip -dc out/esp.img.gz | sudo dd of=/dev/disk/by-partlabel/esp bs=4M conv=fsync
+  It contains /linux/Image, /linux/evergo.dtb and /EFI/UniXNU/unixnu.toml.
+MSG
+fi
+if [ -f "$OUT/esp/linux/Image" ] || [ -f "$OUT/esp/linux/evergo.dtb" ]; then
+    cat <<'MSG'
+  ESP manual update: copy out/esp/linux/Image and out/esp/linux/evergo.dtb to the ESP:
       mount /dev/sdc61 /mnt/esp      # FAT32 ESP, PARTLABEL=esp
       cp out/esp/linux/* /mnt/esp/linux/
       umount /mnt/esp
@@ -1302,7 +1374,7 @@ MSG
 
 say "done"
 printf '  🎉 build finished in %ss\n' "$((SECONDS-BUILD_T0))"
-for f in "$OUT/Image" "$OUT/evergo.dtb" "$OUT/rootfs.simg" "$OUT/boot-uefi.img" "$OUT/SILICIUM_UEFI.fd"; do
+for f in "$OUT/Image" "$OUT/evergo.dtb" "$OUT/rootfs.simg" "$OUT/esp.img" "$OUT/esp.img.gz" "$OUT/boot-uefi.img" "$OUT/SILICIUM_UEFI.fd"; do
     [ -f "$f" ] && printf '  📦 %-24s %s bytes\n' "$(basename "$f")" "$(stat -c%s "$f")"
 done
 printf '  💾 %s\n' "$OUT"
