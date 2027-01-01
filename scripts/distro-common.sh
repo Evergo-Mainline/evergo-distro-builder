@@ -141,6 +141,8 @@ AC
                 nano vim-tiny htop rsync unzip file man-db \
                 wpasupplicant iw dhcpcd-base wireless-regdb \
                 network-manager bluez bluez-obexd rfkill iio-sensor-proxy \
+                iptables nftables ipset hostapd dnsmasq-base bridge-utils \
+                ethtool usbutils \
                 fonts-noto-cjk fonts-noto-color-emoji locales alsa-utils alsa-ucm-conf
             apt-get clean
             rm -rf /var/lib/apt/lists/*

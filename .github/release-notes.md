@@ -40,8 +40,9 @@ Redmi Note 11T 5G（`evergo` / `everpal`，MT6833 / 天玑 810）的 **mainline 
 > artifacts（保留 14 天）并在 Release 中跳过；`esp.img`/`esp.img.gz`、`Image`、`evergo.dtb` 与较小的 rootfs 始终发布。
 >
 > ⚠️ Kali NetHunter 为**原生启动**到 `ubuntu` 分区的 Kali rootfs（不是 Android NetHunter
-> APP/chroot）。内置 MT6631 Wi-Fi 不支持 monitor/injection；HID gadget/USB host 外置 Wi-Fi
-> 需要额外内核与硬件验证，详见 BUILDING.md 的 Kali NetHunter 说明。
+> APP/chroot）。内核已内建 HID/mass storage/netfilter/ipset 支持，Kali 提供
+> `evergo-nethunter-gadget` 管理工具；内置 MT6631 Wi-Fi 不支持 monitor/injection，USB host/外置
+> Wi-Fi 仍需硬件与设备树验证，详见 BUILDING.md 的 Kali NetHunter 说明。
 
 ---
 

@@ -130,8 +130,10 @@ ssh root@169.254.42.1        # 密码 evergo
 > Release 里提供 `esp.img`/`esp.img.gz`、`Image`、`evergo.dtb`、UEFI 镜像和较小的 rootfs 镜像。
 >
 > ⚠️ Kali NetHunter 是本机**原生启动**的 Kali rootfs（不是 Android 下的 NetHunter APP/chroot）。
-> 当前内核内置 MT6631 gen4m Wi-Fi 不支持 monitor/injection；NetHunter HID gadget、USB
-> host/外置 Wi-Fi 需要额外内核/硬件支持，详见 [BUILDING.md](docs/BUILDING.md#kali-nethunter-说明)。
+> 内核已内建 configfs HID/mass storage、HIDRAW/UHID、nftables/iptables/ipset 与 bridge/veth，
+> Kali 镜像提供 `/usr/local/sbin/evergo-nethunter-gadget` 管理 HID 与 U 盘；
+> 内置 MT6631 gen4m Wi-Fi 仍不支持 monitor/injection，USB host/外置 Wi-Fi 仍需硬件验证，
+> 详见 [BUILDING.md](docs/BUILDING.md#kali-nethunter-说明)。
 
 ### 面板与触摸
 

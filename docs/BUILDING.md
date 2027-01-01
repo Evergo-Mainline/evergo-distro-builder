@@ -275,10 +275,19 @@ NetHunter rootfs，跳过 rolling `dist-upgrade` 与 snapd，只补装 evergo �
   - `EDITION=nethunter` → 官方 `full` rootfs（XFCE + NetHunter 全套，16 GiB 初始 rootfs）
 - 官方 tarball 顶层为 `kali-arm64/`，`distro-kali.sh` 会展开并清理 Android/chroot 空目录；
   `/captures` 保留给 NetHunter 工具使用。
-- 功能边界：内置 MT6631 gen4m Wi-Fi 驱动仅支持 STA/ADHOC/AP/P2P，**不支持 monitor/injection**；
-  USB HID gadget（`CONFIG_USB_CONFIGFS_F_HID`）尚未启用，Type-C connector 当前为 sink-only
-  `data-role=device`，外置 USB Wi-Fi/host 模式尚未验证；如需这些 NetHunter 功能需要另行做内核与
-  硬件验证。
+- 内核能力：`config/evergo.config` 已内建（本构建只生成 `Image`，不生成模块）NetHunter 所需
+  `USB_CONFIGFS_F_HID`、`USB_CONFIGFS_MASS_STORAGE`、`HIDRAW`、`UHID`、`NF_TABLES`/`NFT_COMPAT`、
+  legacy iptables（`NETFILTER_XTABLES_LEGACY` + `IP_NF_IPTABLES_LEGACY`）、`IP_SET` 及
+  `BRIDGE`/`VETH`；`build.sh` 会在 `olddefconfig` 后断言这些符号必须为 `=y`。
+- Kali rootfs 预装 `iptables`、`nftables`、`ipset`、`hostapd`、`dnsmasq-base`、`bridge-utils`、
+  `ethtool`、`usbutils`，并提供 `/usr/local/sbin/evergo-nethunter-gadget`：
+  - `status` 查看 gadget/UDC/函数状态
+  - `hid keyboard|mouse|off` 挂载/卸载 HID，节点为 `/dev/hidg0`
+  - `storage on <file|blockdev> [ro|rw]`、`storage off` 挂载/卸载大容量存储
+  - 每次修改会解绑/重绑 UDC，`usb0` 可能短暂重新枚举；不要依赖一条 USB 网络 SSH 会话执行。
+- 仍需硬件验证：内置 MT6631 gen4m Wi-Fi 驱动仅支持 STA/ADHOC/AP/P2P，**不支持 monitor/injection**；
+  Type-C connector 当前为 sink-only `data-role=device`，OTG host/VBUS 与外置 USB Wi-Fi 尚未验证，
+  外置 Wi-Fi 驱动/固件未默认启用；如需这些功能需要后续硬件/设备树验证。
 - `nethunter` full 压缩包 1.6 GiB，解压/镜像体积大；若 `.simg`/`.img.gz` 超过 Release 2 GiB
   上限，会像 desktop rootfs 一样只保留在 Actions artifacts。
 
@@ -303,8 +312,10 @@ NetHunter rootfs，跳过 rolling `dist-upgrade` 与 snapd，只补装 evergo �
 | `/etc/systemd/system/evergo-wmt.service` | 运行 `/usr/sbin/wmt-init` 拉起 CONN/Wi-Fi |
 | `/etc/ssh/sshd_config.d/10-bringup.conf` | 仅密码登录（SSH keepalive） |
 
-`build.sh` 会在 overlay 解压后把 `/etc/fstab` 重写为 `LABEL=evergo / ext4 defaults,noatime 0 1`，
-因为 mke2fs 以 `-L evergo` 创建 rootfs；这同时适用于双系统 `ubuntu` 分区与旧 loop0 回退路径。
+`build.sh` 还会为 Kali 镜像安装 `/usr/local/sbin/evergo-nethunter-gadget`（NetHunter configfs
+HID/大容量存储管理，见上节），并在 overlay 解压后把 `/etc/fstab` 重写为
+`LABEL=evergo / ext4 defaults,noatime 0 1`，因为 mke2fs 以 `-L evergo` 创建 rootfs；这同时适用于
+双系统 `ubuntu` 分区与旧 loop0 回退路径。
 
 ### 加新发行版
 

@@ -64,7 +64,7 @@ SHA256SUMS                             ← 发布文件校验和
 | 图形界面 | 仅 Ubuntu 提供 `xfce` / `phosh` / `desktop`；Kali 提供 `nano` / `nethunter`（full XFCE）；其他发行版用 `minimal` |
 | RAM 大小 | 无需选择：同一份 `Image` + `evergo.dtb` 适配 4 / 6 / 8 GiB |
 | 面板 | 无需选择：UEFI 自动识别 Tianma / CSOT 并加载对应触摸固件 |
-| Kali NetHunter | 原生启动 rootfs；内置 Wi-Fi 不支持 monitor/injection，HID/外置 Wi-Fi 需额外内核/硬件支持（见 [BUILDING.md](BUILDING.md#kali-nethunter-说明)） |
+| Kali NetHunter | 原生启动 rootfs；HID/mass storage/netfilter 内核支持已内建，外置 Wi-Fi/USB host 仍需硬件验证；内置 Wi-Fi 不支持 monitor/injection（见 [BUILDING.md](BUILDING.md#kali-nethunter-说明)） |
 
 ### 校验（建议）
 
@@ -278,6 +278,19 @@ evergo-mode pc          # DHCP 服务端（直连电脑免配置）
 ```
 
 模式会持久化，重启后保持。
+
+### Kali NetHunter gadget（仅 Kali）—— HID 与 U 盘模拟
+
+```bash
+sudo evergo-nethunter-gadget status
+sudo evergo-nethunter-gadget hid keyboard   # 挂载 HID 键盘，节点 /dev/hidg0
+sudo evergo-nethunter-gadget storage on /root/usb-share.img rw
+sudo evergo-nethunter-gadget storage off
+sudo evergo-nethunter-gadget hid off
+```
+
+挂载/卸载会重新绑定 UDC，`usb0` 可能短暂重新枚举；建议在本机终端执行，不要在依赖 `usb0` 的
+SSH 会话里操作。
 
 ### `evergo-info` —— 系统概览
 

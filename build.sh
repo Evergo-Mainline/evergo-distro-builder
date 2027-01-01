@@ -471,6 +471,90 @@ if grep -qE '^CONFIG_MTK_CAMERA_ISP_RAW_SUPPORT=[ym]' "$KOUT/.config"; then
     exit 1
 fi
 echo "  camera config ok: three sensors + CAMSV + WL2866D + dma-heap"
+# Kali NetHunter support.  This build ships Image only (no modules), so every
+# feature NetHunter needs must be built in.  olddefconfig silently drops options
+# whose dependencies are not met; fail loudly if any of them regress to m/n.
+say "config: kali nethunter"
+for sym in \
+    CONFIG_USB_F_MASS_STORAGE \
+    CONFIG_USB_CONFIGFS_MASS_STORAGE \
+    CONFIG_USB_CONFIGFS_F_HID \
+    CONFIG_USB_F_HID \
+    CONFIG_HIDRAW \
+    CONFIG_UHID \
+    CONFIG_IP_ADVANCED_ROUTER \
+    CONFIG_IP_MULTIPLE_TABLES \
+    CONFIG_IPV6_MULTIPLE_TABLES \
+    CONFIG_NF_CONNTRACK \
+    CONFIG_NF_NAT \
+    CONFIG_NF_TABLES \
+    CONFIG_NF_TABLES_INET \
+    CONFIG_NFT_CT \
+    CONFIG_NFT_LOG \
+    CONFIG_NFT_LIMIT \
+    CONFIG_NFT_NAT \
+    CONFIG_NFT_MASQ \
+    CONFIG_NFT_REDIR \
+    CONFIG_NFT_REJECT \
+    CONFIG_NFT_COMPAT \
+    CONFIG_NETFILTER_XTABLES \
+    CONFIG_NETFILTER_XTABLES_LEGACY \
+    CONFIG_IP_NF_IPTABLES_LEGACY \
+    CONFIG_IP_NF_IPTABLES \
+    CONFIG_IP_NF_FILTER \
+    CONFIG_IP_NF_NAT \
+    CONFIG_IP_NF_MANGLE \
+    CONFIG_IP_NF_TARGET_MASQUERADE \
+    CONFIG_IP_NF_TARGET_REDIRECT \
+    CONFIG_IP6_NF_IPTABLES_LEGACY \
+    CONFIG_IP6_NF_IPTABLES \
+    CONFIG_IP6_NF_FILTER \
+    CONFIG_IP6_NF_NAT \
+    CONFIG_IP6_NF_MANGLE \
+    CONFIG_NETFILTER_XT_MARK \
+    CONFIG_NETFILTER_XT_TARGET_MARK \
+    CONFIG_NETFILTER_XT_TARGET_LOG \
+    CONFIG_NETFILTER_XT_TARGET_MASQUERADE \
+    CONFIG_NETFILTER_XT_TARGET_REDIRECT \
+    CONFIG_NETFILTER_XT_TARGET_TCPMSS \
+    CONFIG_NETFILTER_XT_MATCH_ADDRTYPE \
+    CONFIG_NETFILTER_XT_MATCH_CONNTRACK \
+    CONFIG_NETFILTER_XT_MATCH_CONNLIMIT \
+    CONFIG_NETFILTER_XT_MATCH_LIMIT \
+    CONFIG_NETFILTER_XT_MATCH_MARK \
+    CONFIG_NETFILTER_XT_MATCH_MULTIPORT \
+    CONFIG_NETFILTER_XT_MATCH_OWNER \
+    CONFIG_NETFILTER_XT_MATCH_PKTTYPE \
+    CONFIG_NETFILTER_XT_MATCH_STATE \
+    CONFIG_NETFILTER_XT_MATCH_TCPMSS \
+    CONFIG_NETFILTER_XT_SET \
+    CONFIG_IP_SET \
+    CONFIG_IP_SET_BITMAP_IP \
+    CONFIG_IP_SET_BITMAP_IPMAC \
+    CONFIG_IP_SET_BITMAP_PORT \
+    CONFIG_IP_SET_HASH_IP \
+    CONFIG_IP_SET_HASH_IPMARK \
+    CONFIG_IP_SET_HASH_IPPORT \
+    CONFIG_IP_SET_HASH_IPPORTIP \
+    CONFIG_IP_SET_HASH_IPPORTNET \
+    CONFIG_IP_SET_HASH_IPMAC \
+    CONFIG_IP_SET_HASH_MAC \
+    CONFIG_IP_SET_HASH_NETPORTNET \
+    CONFIG_IP_SET_HASH_NET \
+    CONFIG_IP_SET_HASH_NETNET \
+    CONFIG_IP_SET_HASH_NETPORT \
+    CONFIG_IP_SET_HASH_NETIFACE \
+    CONFIG_IP_SET_LIST_SET \
+    CONFIG_BRIDGE \
+    CONFIG_BRIDGE_NETFILTER \
+    CONFIG_NF_CONNTRACK_BRIDGE \
+    CONFIG_VETH; do
+    if ! grep -q "^$sym=y" "$KOUT/.config"; then
+        echo "  !! $sym=y did not survive olddefconfig (NetHunter requires built-ins, not modules)"
+        exit 1
+    fi
+done
+echo "  NetHunter config ok: configfs HID/mass storage + nftables/iptables/bridge"
 # The evergo watchdog driver was dropped from the newer kernel tree (the symbol
 # only survives in the stale defconfig), so do not require it here.
 make -s $KMAKE -j"$(nproc)" dtbs
@@ -580,6 +664,18 @@ if [ -d "$HERE/config/camera" ]; then
         "$R/etc/udev/rules.d/70-dma-heap-video.rules" \
         "$R/usr/local/share/dbus-1/services/org.gnome.Snapshot.service" 2>/dev/null || true
     echo "  camera config + udev rule installed"
+fi
+
+# Kali NetHunter runtime helper: attach/detach HID and mass storage configfs
+# functions on the initramfs-created USB gadget without replacing its network
+# function.  Kernel support is built into every evergo Image; the helper is
+# installed only in the Kali rootfs where NetHunter tools expect it.
+if [ "$DISTRO" = kali ]; then
+    say "rootfs: NetHunter USB gadget helper"
+    install -d "$R/usr/local/sbin"
+    install -m 0755 "$HERE/config/gadget/nethunter-gadget.sh" \
+        "$R/usr/local/sbin/evergo-nethunter-gadget"
+    echo "  /usr/local/sbin/evergo-nethunter-gadget"
 fi
 
 CAMERA_MODE="$CAMERA_USERLAND"
@@ -842,6 +938,13 @@ test -x "$R/usr/sbin/resize2fs"               && echo "  resize2fs ok"
 test -x "$R/usr/sbin/e2fsck"                  && echo "  e2fsck ok"
 test -x "$R/usr/local/bin/evergo-mode"        && echo "  evergo-mode ok"
 test -x "$R/usr/local/bin/evergo-first-login" && echo "  first-login ok"
+if [ "$DISTRO" = kali ]; then
+    if [ ! -x "$R/usr/local/sbin/evergo-nethunter-gadget" ]; then
+        echo "  !! /usr/local/sbin/evergo-nethunter-gadget missing from Kali rootfs"
+        exit 1
+    fi
+    echo "  nethunter gadget helper ok"
+fi
 grep -q '^PubkeyAuthentication no' "$R/etc/ssh/sshd_config.d/10-bringup.conf" && echo "  sshd: password only"
 echo "  hostname: $(cat "$R/etc/hostname" 2>/dev/null)"
 # Clock / storage hygiene configured by the overlay.  These are warnings only: the
