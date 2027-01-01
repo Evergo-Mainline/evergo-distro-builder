@@ -9,6 +9,7 @@
 |:---|:---|:---|
 | [刷机教程](TUTORIAL.md) | [构建指南](BUILDING.md) | [踩坑记录](TROUBLESHOOTING.md) |
 | [镜像矩阵](../README.md#️-镜像矩阵) | [内核提交](KERNEL.md) | [抓 panic](PANIC.md) |
+| [双系统](DUAL-BOOT.md) | [内核配置](../config/evergo.config) | [vendor 移植](VENDOR-PORT.md) |
 | [硬件支持](HARDWARE.md) | [功能/模块](MODULES.md) | [压力测试](STRESS.md) |
 | [常见命令](../README.md#-常用命令) | [内核配置](../config/evergo.config) | [vendor 移植](VENDOR-PORT.md) |
 
@@ -29,6 +30,7 @@
 | [STRESS.md](STRESS.md) | CPU/GPU/内存/IO 压力测试方法与最终数据 | 做稳定性验证 |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 按症状查：启动失败/不扩容/连不上/构建报错 | 出问题的人 |
 | [VENDOR-PORT.md](VENDOR-PORT.md) | 从 vendor 内核移植功能的思路与踩坑 | 深入开发者 |
+| [DUAL-BOOT.md](DUAL-BOOT.md) | 保留 Android 的双系统：A/B 槽 + UEFI 菜单、`parted` 分区、ESP/rootfs 部署与切换回滚 | 想 Android/Linux 双系统的人 |
 | [EVERGO-CONTINUE.md](EVERGO-CONTINUE.md) | 后续开发计划与待办 | 想接着做的人 |
 | [CAMERA-MODEM.md](CAMERA-MODEM.md) | 摄像头硬件摘要 + 基带移植调研记录（相机现状见 camera/） | 做外设移植的人 |
 | [camera/README.md](camera/README.md) | 📷 相机总览：当前状态、文档索引 | 跟进相机进展 |

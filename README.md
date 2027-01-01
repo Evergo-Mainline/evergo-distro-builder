@@ -226,7 +226,8 @@ GitHub Actions 全自动：
 | 文档 | 内容 |
 |:---|:---|
 | 📖 [刷机与使用教程](docs/TUTORIAL.md) | 下载、刷机、联网、首次登录、包管理、模式切换 |
-| 🛠️ [构建指南](docs/BUILDING.md) | 本地构建、CI、多发行版脚本、内核配置 |
+| [Android + Linux 双系统](docs/DUAL-BOOT.md) | A/B 槽 + UEFI 菜单、`parted` 重新分区、ESP/rootfs 部署与切换 |
+| [构建指南](docs/BUILDING.md) | 本地构建、CI、多发行版脚本、内核配置 |
 | 🧩 [功能与内核模块](docs/MODULES.md) | 各功能对应内核配置/补丁 |
 | 🔌 [硬件支持清单](docs/HARDWARE.md) | 硬件/虚拟化/PD/Snap 的验证状态 |
 | 🧠 [内核提交记录](docs/KERNEL.md) | 每个内核功能的提交与实测结果 |
@@ -256,6 +257,8 @@ evergo-info            # 一屏系统概览
 
 > 🗑️ **会清空 Android 数据**：刷入会破坏 userdata（FBE 加密，主线 Linux 无法读取）。
 > 回到 Android：`fastboot --set-active=a`，但 Android 会要求重新格式化数据分区。
+> 想同时保留 Android 与 Linux？见 **[Android + Linux 双系统](docs/DUAL-BOOT.md)**（需用 `parted`
+> 重新切分 userdata 并分别部署 `ubuntu`/`esp`，Android 数据仍需备份重建）。
 
 > 🚫 **非官方支持**：本项目与小米、联发科无关，刷机风险自负。
 

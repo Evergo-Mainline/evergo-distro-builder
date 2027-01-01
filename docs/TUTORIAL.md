@@ -398,6 +398,10 @@ Android 会要求重新格式化 data 分区（因为被 Linux 覆盖了）。
 
 想彻底恢复原厂：用小米官方线刷工具（MiFlash）刷完整包。
 
+> 想在保留 Android 的同时运行 Linux：不要直接把 Linux 刷进 `userdata`，请按
+> **[Android + Linux 双系统](DUAL-BOOT.md)** 的 `parted` 分区流程操作（GPT 切出独立 `ubuntu`/`esp`，
+> UEFI 菜单配合 A/B 槽切换）。
+
 ---
 
 <div align="center">

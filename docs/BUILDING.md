@@ -457,6 +457,10 @@ eMMC 布局（来自官方 scatter）
 | boot 分区大小 | 128 MiB |
 
 > scatter 里 userdata 只声明 10 GiB，但 LK 实际报 **226 GiB**，loop 能覆盖到盘尾。
+>
+> 以上是**传统单系统**布局（Linux rootfs 直接写在 userdata 起始偏移，initramfs 用 `loop0` 挂载）。
+> 如果要保留原厂 Android 并做双系统，需要改为独立的 `userdata` + `ubuntu` + `esp` GPT 分区布局并
+> 使用 UEFI 菜单/A-B 槽切换，详见 [Android + Linux 双系统](DUAL-BOOT.md)。
 
 ---
 
